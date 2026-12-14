@@ -51,7 +51,7 @@ Write-Host "   OK: $($manifest.Name) v$($manifest.Version) ($($manifest.Actions.
 
 if (-not $SkipTests) {
     Write-Host "2. Running Node.js unit tests..."
-    $testFile = Join-Path $Root "test\plugin.test.mjs"
+    $testFile = Join-Path $Root "test/plugin.test.mjs"
     & node --test $testFile
     if ($LASTEXITCODE -ne 0) {
         throw "Unit tests failed with exit code $LASTEXITCODE"
