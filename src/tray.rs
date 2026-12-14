@@ -120,9 +120,7 @@ pub struct MixerInstance(HANDLE);
 
 impl MixerInstance {
     pub fn open() -> windows::core::Result<Option<Self>> {
-        let handle = unsafe {
-            CreateMutexW(None, false, w!("Local\\OpenWaveMixer"))?
-        };
+        let handle = unsafe { CreateMutexW(None, false, w!("Local\\OpenWaveMixer"))? };
         if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
             return Ok(Some(Self(handle)));
         }

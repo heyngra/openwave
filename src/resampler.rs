@@ -1,4 +1,3 @@
-
 const MAX_RATIO_OFFSET: f64 = 0.005;
 const FADE_FRAMES: usize = 16;
 
