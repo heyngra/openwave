@@ -187,6 +187,7 @@ fn effect(path: &Path) -> Result<PluginDescriptor, String> {
 
 pub fn local_path(path: &Path) -> PathBuf {
     if let Some(s) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+        && s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         && s.as_bytes().get(1..3) == Some(b":\\")
     {
         return PathBuf::from(s);
@@ -204,11 +205,12 @@ pub struct EffectValidator(OnceCell<HashSet<PathBuf>>);
 
 impl EffectValidator {
     pub fn validate(&self, path: &Path) -> Result<(), String> {
+        let path = local_path(path);
         let raw = path.to_string_lossy();
         if raw.starts_with(r"\\") || raw.starts_with("//") {
             return Err(format!("Blocked network/UNC plugin path in backup: {}", path.display()));
         }
-        if !path.is_absolute() || !is_plugin(path) {
+        if !path.is_absolute() || !is_plugin(&path) {
             return Err(format!("Blocked invalid plugin path in backup: {}", path.display()));
         }
         let canonical = path
@@ -1174,13 +1176,16 @@ mod tests {
         let other = dir.path().join("other.dll");
         let validator = EffectValidator::default();
         assert!(validator.validate(Path::new(r"\\server\share\fx.dll")).is_err());
+        assert!(validator.validate(Path::new(r"\\?\UNC\server\share\fx.dll")).is_err());
         assert!(validator.validate(Path::new("relative.dll")).is_err());
         assert!(validator.validate(&plugin).is_err());
         assert!(validator.0.get().is_none());
         std::fs::write(&plugin, []).unwrap();
         std::fs::write(&other, []).unwrap();
-        validator.0.set(HashSet::from([plugin.canonicalize().unwrap()])).unwrap();
+        let canonical = plugin.canonicalize().unwrap();
+        validator.0.set(HashSet::from([canonical.clone()])).unwrap();
         validator.validate(&plugin).unwrap();
+        validator.validate(&canonical).unwrap();
         assert!(validator.validate(&other).is_err());
         std::fs::remove_file(&plugin).unwrap();
         assert!(validator.validate(&plugin).is_err());

@@ -145,10 +145,21 @@ try {
         Copy-Item -LiteralPath (Join-Path $binaries 'openwave-vdev-svc.exe') -Destination $stage
         $msi = Join-Path $release "$name.msi"
         $icon = Join-Path $repo 'assets/openwave.ico'
-        Invoke-BuildTool $WixPath @(
-            'build', '-arch', $Platform, '-d', "Payload=$stage", '-d', "OpenWaveVersion=$($application.version)",
-            '-d', "IconPath=$icon", '-o', $msi, (Join-Path $PSScriptRoot 'OpenWave.wxs')
-        )
+        $licenseRtf = Join-Path $release "license-$Platform.rtf"
+        $licenseText = (Get-Content -LiteralPath (Join-Path $repo 'LICENSE') -Raw).TrimEnd()
+        $rtfBody = ($licenseText -replace '\\', '\\' -replace '\{', '\{' -replace '\}', '\}' -replace "`r?`n", "\par`r`n")
+        $rtfContent = "{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\f0\fs18 $rtfBody}"
+        [System.IO.File]::WriteAllText($licenseRtf, $rtfContent, [System.Text.Encoding]::ASCII)
+        try {
+            Invoke-BuildTool $WixPath @(
+                'build', '-arch', $Platform, '-ext', 'WixToolset.UI.wixext',
+                '-d', "Payload=$stage", '-d', "OpenWaveVersion=$($application.version)",
+                '-d', "IconPath=$icon", '-d', "LicenseRtf=$licenseRtf",
+                '-o', $msi, (Join-Path $PSScriptRoot 'OpenWave.wxs')
+            )
+        } finally {
+            Remove-Item -LiteralPath $licenseRtf -ErrorAction SilentlyContinue
+        }
         Copy-Item -LiteralPath $msi -Destination $stage
         $artifacts += $msi
     }

@@ -467,9 +467,10 @@ pub fn open_backup(
         mixer.settings.virtual_racks.iter_mut().map(|(id, rack)| (id.as_str(), rack));
     for (channel, rack) in physical.chain(virtual_inputs) {
         rack.retain(|effect| {
-            let path = effect.path();
+            let path = crate::plugins::local_path(effect.path());
             let raw = path.to_string_lossy();
-            if raw.starts_with(r"\\") || raw.starts_with("//") || !crate::plugins::is_plugin(path) {
+            if raw.starts_with(r"\\") || raw.starts_with("//") || !crate::plugins::is_plugin(&path)
+            {
                 mixer.import_effect_issues.push(format!(
                     "{channel}: Blocked untrusted plugin path in backup: {}",
                     path.display()

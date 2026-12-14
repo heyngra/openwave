@@ -1431,7 +1431,7 @@ fn driver_api_candidates() -> Result<Vec<PathBuf>, String> {
     };
 
     if let Some(env_path) = std::env::var_os("OPENWAVE_ELGATO_DRIVER_API") {
-        let path = PathBuf::from(env_path);
+        let path = crate::plugins::local_path(&PathBuf::from(env_path));
         let raw = path.to_string_lossy();
         if !path.is_absolute() || raw.starts_with(r"\\") || raw.starts_with("//") {
             return Err("The Elgato driver API path must be a local absolute path".into());
