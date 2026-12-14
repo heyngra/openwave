@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+          components: clippy, rustfmt
+          targets: aarch64-pc-windows-msvc
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Cargo fmt
+        run: cargo fmt --check
+      - name: Check Windows ARM64
+        run: cargo check --locked --target aarch64-pc-windows-msvc --bins
+      - name: Cargo test
+        run: cargo test --locked
+      - name: Cargo clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Stream Deck plugin tests & package
+        shell: pwsh
+        run: pwsh -File streamdeck-plugin/pack.ps1
+      - name: Verify portable packaging
+        shell: pwsh
+        run: pwsh -File packaging/build-windows.ps1 -SkipMsi
