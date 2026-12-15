@@ -149,14 +149,14 @@ export component WelcomePage inherits Rectangle {
                     spacing: 3px;
                     PresetOption {
                         label: "Streamer";
-                        description: "5 channels — Stream, Monitor, MicrophoneFX";
+                        description: "5 channels - Stream, Monitor, MicrophoneFX";
                         enabled: root.choosing;
                         selected: root.preset == 0;
                         picked => { root.preset = 0; }
                     }
                     PresetOption {
                         label: "Minimal";
-                        description: "System, Game — Stream mix";
+                        description: "System, Game - Stream mix";
                         enabled: root.choosing;
                         selected: root.preset == 1;
                         picked => { root.preset = 1; }

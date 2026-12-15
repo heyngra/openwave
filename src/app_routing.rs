@@ -12,8 +12,13 @@ use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
 
 use crate::driver_mix;
 
-const POLICY_ID: Guid =
-    Guid(0xab3d4648, 0xe242, 0x459f, [0xb0, 0x2f, 0x54, 0x1c, 0x70, 0x30, 0x63, 0x24]);
+const POLICY_IDS: [Guid; 2] = [
+    // Windows 11 21H2+ (build 21390+)
+    Guid(0xab3d4648, 0xe242, 0x459f, [0xb0, 0x2f, 0x54, 0x1c, 0x70, 0x30, 0x63, 0x24]),
+    // Windows 10 (1803-22H2)
+    Guid(0x2a59116d, 0x6c4f, 0x45e0, [0xa7, 0x4f, 0x70, 0x7e, 0x3f, 0xef, 0x92, 0x58]),
+];
+const E_NOINTERFACE: u32 = 0x80004002;
 const ENDPOINT_PREFIX: &str = r"\\?\SWD#MMDEVAPI#";
 const RENDER_SUFFIX: &str = "#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
 const ROLES: [i32; 3] = [0, 1, 2];
@@ -439,6 +444,7 @@ unsafe extern "system" {
     fn GetWindowThreadProcessId(window: *mut c_void, pid: *mut u32) -> u32;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 struct Guid(u32, u16, u16, [u8; 8]);
 
@@ -523,14 +529,33 @@ struct Policy(*mut Object);
 impl Policy {
     fn open() -> Result<Self, String> {
         let name = HString::new(Some("Windows.Media.Internal.AudioPolicyConfig"))?;
-        let mut object = ptr::null_mut();
-        status("open Windows app routing", unsafe {
-            RoGetActivationFactory(name.0, &POLICY_ID, &mut object)
-        })?;
-        if object.is_null() {
-            return Err("Windows app routing is unavailable".into());
+        Self::open_with(|guid| {
+            let mut object = ptr::null_mut();
+            let code = unsafe { RoGetActivationFactory(name.0, guid, &mut object) };
+            (code, object)
+        })
+    }
+
+    fn open_with(mut activate: impl FnMut(&Guid) -> (i32, *mut Object)) -> Result<Self, String> {
+        let mut last_error = None;
+        for guid in &POLICY_IDS {
+            let (code, object) = activate(guid);
+            if code >= 0 {
+                if !object.is_null() {
+                    return Ok(Self(object));
+                }
+                return Err("Windows app routing is unavailable".into());
+            }
+            if code as u32 == E_NOINTERFACE {
+                last_error = Some(code);
+                continue;
+            }
+            status("open Windows app routing", code)?;
         }
-        Ok(Self(object))
+        if let Some(code) = last_error {
+            status("open Windows app routing", code)?;
+        }
+        Err("Windows app routing is unavailable".into())
     }
 
     fn methods(&self) -> &Methods {
@@ -658,5 +683,35 @@ mod tests {
     #[test]
     fn policy_roles_cover_console_multimedia_and_communications() {
         assert_eq!(ROLES, [0, 1, 2]);
+    }
+
+    #[test]
+    fn policy_open_falls_back_to_windows_10_interface_on_nointerface() {
+        let mut tried = Vec::new();
+        let mut fake = Object { methods: ptr::null() };
+        let result = Policy::open_with(|guid| {
+            tried.push(*guid);
+            if *guid == POLICY_IDS[0] {
+                (E_NOINTERFACE as i32, ptr::null_mut())
+            } else {
+                (0, &raw mut fake)
+            }
+        });
+        assert_eq!(tried, POLICY_IDS);
+        let policy = result.expect("Windows 10 fallback should succeed");
+        assert_eq!(policy.0, &raw mut fake);
+        std::mem::forget(policy);
+    }
+
+    #[test]
+    fn policy_open_stops_immediately_on_non_nointerface_error() {
+        let mut tried = Vec::new();
+        let regdb_e_classnotreg = 0x80040154_u32 as i32;
+        let result = Policy::open_with(|guid| {
+            tried.push(*guid);
+            (regdb_e_classnotreg, ptr::null_mut())
+        });
+        assert_eq!(tried, [POLICY_IDS[0]]);
+        assert!(result.err().unwrap().contains("0x80040154"));
     }
 }
