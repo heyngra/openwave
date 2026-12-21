@@ -16,6 +16,35 @@ component BoardCard inherits Rectangle {
     opacity: being-dragged ? 0.35 : 1.0;
     animate background { duration: Theme.hover; }
 
+    ta := TouchArea {
+        mouse-cursor: self.pressed ? grabbing : grab;
+        changed has-hover => {
+            AppsState.routing-hint = self.has-hover ? root.app.hint : "";
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.drag-started(
+                    root.app,
+                    self.absolute-position.x + self.mouse-x,
+                    self.absolute-position.y + self.mouse-y
+                );
+            } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                root.drag-ended(
+                    self.absolute-position.x + self.mouse-x,
+                    self.absolute-position.y + self.mouse-y
+                );
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.drag-moved(
+                    self.absolute-position.x + self.mouse-x,
+                    self.absolute-position.y + self.mouse-y
+                );
+            }
+        }
+    }
+
     HorizontalLayout {
         padding-left: 9px;
         padding-right: 10px;
@@ -50,35 +79,6 @@ component BoardCard inherits Rectangle {
             pta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { AppsState.toggle-auto-route(root.app.index, !root.app.auto-route); }
-            }
-        }
-    }
-
-    ta := TouchArea {
-        mouse-cursor: self.pressed ? grabbing : grab;
-        changed has-hover => {
-            AppsState.routing-hint = self.has-hover ? root.app.hint : "";
-        }
-        pointer-event(e) => {
-            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                root.drag-started(
-                    root.app,
-                    self.absolute-position.x + self.mouse-x,
-                    self.absolute-position.y + self.mouse-y
-                );
-            } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
-                root.drag-ended(
-                    self.absolute-position.x + self.mouse-x,
-                    self.absolute-position.y + self.mouse-y
-                );
-            }
-        }
-        moved => {
-            if self.pressed {
-                root.drag-moved(
-                    self.absolute-position.x + self.mouse-x,
-                    self.absolute-position.y + self.mouse-y
-                );
             }
         }
     }

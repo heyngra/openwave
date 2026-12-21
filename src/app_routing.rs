@@ -29,6 +29,7 @@ pub struct Application {
     pub name: String,
     path: String,
     instances: Vec<u32>,
+    active_outputs: Vec<String>,
     pub route: Option<String>,
 }
 
@@ -39,7 +40,14 @@ impl Application {
             .and_then(|name| name.to_str())
             .unwrap_or("Application")
             .to_owned();
-        Self { pid, name, path, instances: vec![pid], route: None }
+        Self {
+            pid,
+            name,
+            path,
+            instances: vec![pid],
+            active_outputs: Vec::new(),
+            route: None,
+        }
     }
 
     pub fn exe_path(&self) -> &Path {
@@ -52,6 +60,11 @@ impl Application {
 
     pub fn matches_restore(&self, rule: &SavedRoute) -> bool {
         self.path.eq_ignore_ascii_case(&rule.executable)
+    }
+
+    fn active_on_another_output(&self, target: &str) -> bool {
+        !self.active_outputs.is_empty()
+            && !self.active_outputs.iter().any(|output| output.eq_ignore_ascii_case(target))
     }
 
     fn running_processes(&self) -> Vec<u32> {
@@ -196,8 +209,11 @@ pub fn restore_saved(rules: Vec<SavedRoute>) -> Restore {
                             .flatten()
                             .is_some_and(|id| id.eq_ignore_ascii_case(target))
                     });
-                    if !already_routed && policy.set(app.pid, Some(target)).is_err() {
-                        all_ok = false;
+                    let refresh = already_routed && app.active_on_another_output(target);
+                    if !already_routed || refresh {
+                        if policy.set_route(app.pid, Some(target), refresh).is_err() {
+                            all_ok = false;
+                        }
                     }
                 }
                 if !routed_any || !all_ok {
@@ -390,17 +406,28 @@ impl Outputs {
             else {
                 continue;
             };
+            let output = device.get_id().ok().map(|id| pack(&id));
             for session in (&sessions).into_iter().flatten() {
-                if matches!(session.get_state(), Ok(SessionState::Expired)) {
+                let state = session.get_state();
+                if matches!(state, Ok(SessionState::Expired)) {
                     continue;
                 }
                 if let Ok(pid) = session.get_process_id()
                     && pid != 0
                     && pid != std::process::id()
-                    && !apps.contains_key(&pid)
-                    && let Some(path) = process_path(pid)
                 {
-                    apps.insert(pid, Application::new(pid, path));
+                    if let std::collections::btree_map::Entry::Vacant(entry) = apps.entry(pid)
+                        && let Some(path) = process_path(pid)
+                    {
+                        entry.insert(Application::new(pid, path));
+                    }
+                    if matches!(state, Ok(SessionState::Active))
+                        && let Some(output) = &output
+                        && let Some(app) = apps.get_mut(&pid)
+                        && !app.active_outputs.contains(output)
+                    {
+                        app.active_outputs.push(output.clone());
+                    }
                 }
             }
         }
@@ -563,20 +590,29 @@ impl Policy {
     }
 
     fn set(&self, pid: u32, endpoint: Option<&str>) -> Result<(), String> {
+        self.set_route(pid, endpoint, false)
+    }
+
+    fn set_route(&self, pid: u32, endpoint: Option<&str>, refresh: bool) -> Result<(), String> {
         let mut backups = Vec::with_capacity(ROLES.len());
         for role in ROLES {
             let previous = self.get(pid, role)?;
             backups.push((role, HString::new(previous.as_deref())?));
         }
         let target = HString::new(endpoint)?;
-        for (applied, &role) in ROLES.iter().enumerate() {
-            if let Err(error) = self.write(pid, role, &target) {
-                for &(prev_role, ref backup) in &backups[..applied] {
-                    if let Err(restore) = self.write(pid, prev_role, backup) {
-                        return Err(format!("{error}; restore failed: {restore}"));
+        let default = HString::new(None)?;
+        let mut changed = 0;
+        for endpoint in [refresh.then_some(&default), Some(&target)].into_iter().flatten() {
+            for (index, &role) in ROLES.iter().enumerate() {
+                if let Err(mut error) = self.write(pid, role, endpoint) {
+                    for &(prev_role, ref backup) in &backups[..changed] {
+                        if let Err(restore) = self.write(pid, prev_role, backup) {
+                            error.push_str(&format!("; restore failed: {restore}"));
+                        }
                     }
+                    return Err(error);
                 }
-                return Err(error);
+                changed = changed.max(index + 1);
             }
         }
         Ok(())
@@ -630,6 +666,19 @@ fn status(operation: &str, code: i32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_a_live_session_stuck_on_a_different_output() {
+        let target = pack("Music");
+        let mut app = Application::new(1, "Spotify.exe".into());
+        assert!(!app.active_on_another_output(&target));
+
+        app.active_outputs.push(pack("Realtek"));
+        assert!(app.active_on_another_output(&target));
+
+        app.active_outputs.push(target.to_uppercase());
+        assert!(!app.active_on_another_output(&target));
+    }
 
     #[test]
     fn rapid_drops_keep_latest_destination_and_continue_after_failure() {
