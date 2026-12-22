@@ -27,6 +27,17 @@ fn gain_at_y(y: f32) -> f32 {
     (gain * 10.0).round() / 10.0
 }
 
+fn line_share(kind: EqBandKind) -> f32 {
+    match kind {
+        EqBandKind::LowShelf | EqBandKind::HighShelf => 0.5,
+        EqBandKind::Bell | EqBandKind::Notch => 1.0,
+    }
+}
+
+fn line_y(eq: &EqConfig, hz: f32) -> f32 {
+    gain_y(eq.response_db(CURVE_SAMPLE_RATE, [f64::from(hz)])[0] as f32)
+}
+
 fn freq_label(hz: f32) -> SharedString {
     if hz < 999.5 {
         format!("{hz:.0} Hz").into()
@@ -35,14 +46,15 @@ fn freq_label(hz: f32) -> SharedString {
     }
 }
 
-fn drag(eq: &mut EqConfig, slot: i32, x: f32, y: f32) {
+fn drag(eq: &mut EqConfig, slot: i32, x: f32, dy: f32) {
     if slot == HPF {
         let hz = log_value(x, EQ_FREQ_RANGE_HZ);
         eq.hpf_freq_hz = hz.clamp(HPF_FREQ_RANGE_HZ.0, HPF_FREQ_RANGE_HZ.1);
     } else if let Some(band) = band_mut(eq, slot) {
         band.freq_hz = log_value(x, EQ_FREQ_RANGE_HZ);
         if band.kind.has_gain() {
-            band.gain_db = gain_at_y(y);
+            let change = -dy * 2.0 * EQ_GAIN_LIMIT_DB / line_share(band.kind);
+            band.gain_db = (band.gain_db + change).clamp(-EQ_GAIN_LIMIT_DB, EQ_GAIN_LIMIT_DB);
         }
     }
 }
@@ -82,14 +94,14 @@ fn band_mut(eq: &mut EqConfig, slot: i32) -> Option<&mut EqBand> {
     eq.bands.get_mut(usize::try_from(slot).ok()?)?.as_mut()
 }
 
-fn row(band: Option<EqBand>) -> EqBandRow {
+fn row(eq: &EqConfig, band: Option<EqBand>) -> EqBandRow {
     let Some(band) = band else { return EqBandRow::default() };
     EqBandRow {
         used: true,
         enabled: band.enabled,
         kind: EqBandKind::ALL.iter().position(|&kind| kind == band.kind).unwrap_or(0) as i32,
         x: log_position(band.freq_hz, EQ_FREQ_RANGE_HZ),
-        y: if band.kind.has_gain() { gain_y(band.gain_db) } else { 0.5 },
+        y: if band.kind.has_gain() { line_y(eq, band.freq_hz) } else { 0.5 },
         gain: 1.0 - gain_y(band.gain_db),
         q: log_position(band.q, EQ_Q_RANGE),
         freq_label: freq_label(band.freq_hz),
@@ -119,7 +131,7 @@ fn curve(eq: &EqConfig) -> SharedString {
 pub(super) fn show(fx: &EffectsState, eq: &EqConfig) {
     let bands = fx.get_eq_bands();
     for (slot, band) in eq.bands.iter().enumerate() {
-        let next = row(*band);
+        let next = row(eq, *band);
         if bands.row_data(slot).as_ref() != Some(&next) {
             bands.set_row_data(slot, next);
         }
@@ -130,7 +142,7 @@ pub(super) fn show(fx: &EffectsState, eq: &EqConfig) {
     fx.set_eq_on(eq.enabled);
     fx.set_hpf_on(eq.hpf_enabled);
     fx.set_hpf_x(log_position(eq.hpf_freq_hz, EQ_FREQ_RANGE_HZ));
-    fx.set_hpf_y(gain_y(-3.0));
+    fx.set_hpf_y(line_y(eq, eq.hpf_freq_hz));
     fx.set_hpf_position(log_position(eq.hpf_freq_hz, HPF_FREQ_RANGE_HZ));
     fx.set_hpf_label(freq_label(eq.hpf_freq_hz));
     fx.set_eq_curve(curve(eq));
@@ -261,15 +273,28 @@ mod tests {
     #[test]
     fn dragging_moves_frequency_and_gain_but_a_notch_has_no_gain() {
         let mut eq = EqConfig::default();
-        drag(&mut eq, 1, 0.0, 0.0);
+        drag(&mut eq, 1, 0.0, -0.5);
         let band = eq.bands[1].unwrap();
         assert_eq!((band.freq_hz, band.gain_db), (20.0, 18.0));
 
         eq.bands[1].as_mut().unwrap().kind = EqBandKind::Notch;
-        drag(&mut eq, 1, 1.0, 1.0);
+        drag(&mut eq, 1, 1.0, 0.5);
         let band = eq.bands[1].unwrap();
         assert!((band.freq_hz - 20_000.0).abs() < 1.0);
         assert_eq!(band.gain_db, 18.0);
+    }
+
+    #[test]
+    fn dots_sit_on_the_line_and_follow_the_pointer() {
+        let mut eq = EqPreset::BroadcastVoice.config();
+        for slot in 0..3 {
+            let band = eq.bands[slot].unwrap();
+            let before = line_y(&eq, band.freq_hz);
+            let x = log_position(band.freq_hz, EQ_FREQ_RANGE_HZ);
+            drag(&mut eq, slot as i32, x, -0.1);
+            let after = line_y(&eq, eq.bands[slot].unwrap().freq_hz);
+            assert!((before - after - 0.1).abs() < 0.005, "slot {slot}: {before} to {after}");
+        }
     }
 
     #[test]

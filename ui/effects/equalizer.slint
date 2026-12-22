@@ -10,7 +10,6 @@ component EqDot inherits Rectangle {
     in property <length> plot-w;
     in property <length> plot-h;
     in property <float> pos-x;
-    in property <float> pos-y;
     private property <bool> selected: EffectsState.eq-band == root.slot;
     private property <bool> wants-focus: EffectsState.eq-focus == root.slot;
     width: 22px;
@@ -26,6 +25,8 @@ component EqDot inherits Rectangle {
     }
     changed wants-focus => { root.take-focus(); }
     init => { root.take-focus(); }
+
+    private property <length> grabbed-y;
 
     fs := FocusScope {
         focus-changed-event => {
@@ -65,13 +66,17 @@ component EqDot inherits Rectangle {
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
                 fs.focus();
                 EffectsState.eq-band = root.slot;
+                root.grabbed-y = root.y + self.mouse-y;
             }
         }
         moved => {
             if (self.pressed) {
+                let pointer-y = root.y + self.mouse-y;
+                let dy = (pointer-y - root.grabbed-y) / root.plot-h;
+                root.grabbed-y = pointer-y;
                 EffectsState.eq-drag(root.slot,
                     root.pos-x + (self.mouse-x - self.pressed-x) / root.plot-w,
-                    root.pos-y + (self.mouse-y - self.pressed-y) / root.plot-h);
+                    dy);
             }
         }
         double-clicked => { EffectsState.eq-reset-gain(root.slot); }
@@ -170,7 +175,6 @@ export component EqGraph inherits Rectangle {
         plot-w: root.plot-w;
         plot-h: root.plot-h;
         pos-x: EffectsState.hpf-x;
-        pos-y: EffectsState.hpf-y;
     }
     for band[i] in EffectsState.eq-bands: Rectangle {
         if band.used: EqDot {
@@ -182,7 +186,6 @@ export component EqGraph inherits Rectangle {
             plot-w: root.plot-w;
             plot-h: root.plot-h;
             pos-x: band.x;
-            pos-y: band.y;
         }
     }
 }
