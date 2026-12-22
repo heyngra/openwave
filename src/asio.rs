@@ -6,7 +6,7 @@ use crate::speech::{AtomicStrength, SpeechEnhancer};
 use openwave::builtin_dsp::{BuiltinEffectChain, BuiltinEffectConfig, BuiltinEffectMeters};
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
@@ -20,6 +20,9 @@ const TONE_PEAK: f64 = 0.005;
 
 static SESSION: Mutex<()> = Mutex::new(());
 static CALLBACK: Mutex<Option<Signal>> = Mutex::new(None);
+/// The driver's output planes, for silencing a block while `CALLBACK` is busy.
+static OUTPUT_PLANES: [[AtomicPtr<i32>; 2]; CHANNELS.len() * 2] =
+    [const { [const { AtomicPtr::new(ptr::null_mut()) }; 2] }; CHANNELS.len() * 2];
 static CALLBACK_COUNT: AtomicU32 = AtomicU32::new(0);
 static CALLBACK_RATE: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_BUFFER_FRAMES: AtomicU32 = AtomicU32::new(0);
@@ -395,11 +398,31 @@ enum Source {
     },
 }
 
+fn silence_outputs(slot: usize, frames: usize) {
+    for plane in &OUTPUT_PLANES {
+        let plane = plane[slot].load(Ordering::Acquire);
+        if !plane.is_null() {
+            unsafe { ptr::write_bytes(plane, 0, frames) };
+        }
+    }
+}
+
+fn set_output_planes(outputs: &[Buffer]) {
+    for (index, planes) in OUTPUT_PLANES.iter().enumerate() {
+        for (slot, plane) in planes.iter().enumerate() {
+            let address = outputs.get(index).map_or(ptr::null_mut(), |b| b.slots[slot].cast());
+            plane.store(address, Ordering::Release);
+        }
+    }
+}
+
 extern "C" fn buffer_switch(index: i32, _direct: i32) {
     let Ok(slot @ 0..=1) = usize::try_from(index) else {
         return;
     };
-    let Ok(mut state) = CALLBACK.try_lock() else {
+    let Some(mut state) = openwave::realtime::lock_briefly(&CALLBACK) else {
+        // Leaving the buffer alone would replay an old block.
+        silence_outputs(slot, ACTIVE_BUFFER_FRAMES.load(Ordering::Acquire) as usize);
         return;
     };
     let Some(signal) = &mut *state else { return };
@@ -891,6 +914,7 @@ fn run(updates: Option<Arc<MixerUpdates>>, process: impl FnOnce(u32, u32)) -> Re
         CALLBACK_RATE.store(rate.round() as u32, Ordering::Release);
         ACTIVE_BUFFER_FRAMES.store(chosen_frames as u32, Ordering::Release);
         RESTART_REQUESTED.store(false, Ordering::Release);
+        set_output_planes(&buffers[..active_channels * 2]);
         *CALLBACK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(Signal { frames: chosen_frames as usize, source });
         let outcome =
@@ -905,6 +929,7 @@ fn run(updates: Option<Arc<MixerUpdates>>, process: impl FnOnce(u32, u32)) -> Re
                 }
             });
         ACTIVE_BUFFER_FRAMES.store(0, Ordering::Release);
+        set_output_planes(&[]);
         CALLBACK_RATE.store(0, Ordering::Release);
         CALLBACK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         outcome
@@ -923,6 +948,22 @@ fn status(operation: &str, result: i32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_block_is_silenced_only_in_the_current_slot() {
+        let mut planes = [[7_i32; 4]; 2];
+        let [first, second] = &mut planes;
+        let buffer = Buffer {
+            input: 0,
+            channel: 0,
+            slots: [first.as_mut_ptr(), second.as_mut_ptr()],
+        };
+        set_output_planes(&[buffer]);
+        silence_outputs(1, 3);
+        set_output_planes(&[]);
+        silence_outputs(0, 4);
+        assert_eq!(planes, [[7; 4], [0, 0, 0, 7]]);
+    }
 
     #[test]
     fn low_cut_keeps_history_until_the_next_switch() {
