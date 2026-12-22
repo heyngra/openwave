@@ -10,9 +10,9 @@ use openwave::resampler::AdaptiveRingBuffer;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -212,6 +212,29 @@ pub struct Levels {
     pub unassigned_inputs: Arc<[String]>,
     pub custom_playback_error: Option<String>,
     pub latency: Latency,
+}
+
+/// Vectors from dropped snapshots, reused so the audio thread does not allocate for each one.
+static SPARE_READINGS: Mutex<Vec<(Vec<Reading>, Vec<VirtualReading>)>> = Mutex::new(Vec::new());
+const MAX_SPARE_READINGS: usize = 3;
+
+fn spare_readings() -> (Vec<Reading>, Vec<VirtualReading>) {
+    let (mut sources, mut inputs) =
+        SPARE_READINGS.try_lock().ok().and_then(|mut spare| spare.pop()).unwrap_or_default();
+    sources.clear();
+    inputs.clear();
+    (sources, inputs)
+}
+
+impl Levels {
+    /// Hands the vectors of a snapshot the UI is done with back to the audio thread.
+    pub fn recycle(self) {
+        if let Ok(mut spare) = SPARE_READINGS.try_lock()
+            && spare.len() < MAX_SPARE_READINGS
+        {
+            spare.push((self.sources, self.virtual_readings));
+        }
+    }
 }
 
 pub struct VirtualReading {
@@ -1170,19 +1193,18 @@ fn run_audio_session(
                 reading.peak = peak[0].max(peak[1]);
             }
             let mix_peak = std::mem::take(&mut held_mix_peak);
+            let (mut readings, mut virtual_readings) = spare_readings();
+            readings.extend(sources.iter().map(|(reading, _)| reading.clone()));
+            if let Some(mixer) = &mut virtual_mix {
+                virtual_readings.extend(mixer.inputs.iter_mut().map(|input| VirtualReading {
+                    id: input.id.clone(),
+                    peak: std::mem::take(&mut input.peak),
+                    dsp_meters: input.dsp.meters(),
+                }));
+            }
             let snapshot = Levels {
-                sources: sources.iter().map(|(reading, _)| reading.clone()).collect(),
-                virtual_readings: virtual_mix.as_mut().map_or_else(Vec::new, |mixer| {
-                    mixer
-                        .inputs
-                        .iter_mut()
-                        .map(|input| VirtualReading {
-                            id: input.id.clone(),
-                            peak: std::mem::take(&mut input.peak),
-                            dsp_meters: input.dsp.meters(),
-                        })
-                        .collect()
-                }),
+                sources: readings,
+                virtual_readings,
                 monitor: status.clone(),
                 audition,
                 outputs: Arc::clone(&devices.output_choices),
