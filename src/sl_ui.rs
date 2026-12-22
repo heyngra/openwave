@@ -74,7 +74,7 @@ const METER_RELEASE_SECS: f32 = 0.260;
 const PEAK_RELEASE_SECS: f32 = 0.420;
 const FULL_SYNC_INTERVAL_MS: u64 = 80;
 const APPS_REFRESH_ACTIVE_MS: u64 = 500;
-const APPS_REFRESH_BACKGROUND_MS: u64 = 2_000;
+const APPS_REFRESH_BACKGROUND_MS: u64 = 5_000;
 
 struct DeviceMenu<T, const N: usize = 1> {
     items: Option<Arc<[T]>>,
