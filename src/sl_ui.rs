@@ -494,12 +494,16 @@ fn sync_vec_model<T: PartialEq + Clone + 'static>(model: &VecModel<T>, next: &[T
     changed
 }
 
+const COVER_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+
 type QuickMixer = RefCell<Option<MiniMixerWindow>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Main,
     Quick,
+    /// Open, but entirely behind other windows.
+    Covered,
     Hidden,
 }
 
@@ -508,14 +512,18 @@ impl View {
         let hz = match self {
             Self::Main => hz.clamp(30, 360),
             Self::Quick => hz.clamp(30, 60),
-            Self::Hidden => return Duration::from_millis(100),
+            Self::Covered | Self::Hidden => return Duration::from_millis(100),
         };
         Duration::from_micros(1_000_000 / u64::from(hz))
     }
 
+    fn on_screen(self) -> bool {
+        matches!(self, Self::Main | Self::Quick)
+    }
+
     fn configure(self, controls: &audio::Controls, hz: u32) -> Duration {
         let interval = self.interval(hz);
-        controls.set_ui_interval((self != Self::Hidden).then_some(interval), snapshot_ready);
+        controls.set_ui_interval(self.on_screen().then_some(interval), snapshot_ready);
         interval
     }
 }
@@ -525,7 +533,10 @@ fn quick_mixer_caps_polling_and_restores_display_cadence() {
     assert_eq!(View::Main.interval(240), Duration::from_micros(4166));
     assert_eq!(View::Quick.interval(240), Duration::from_micros(16666));
     assert_eq!(View::Quick.interval(50), Duration::from_millis(20));
-    assert_eq!(View::Hidden.interval(240), Duration::from_millis(100));
+    for view in [View::Covered, View::Hidden] {
+        assert_eq!(view.interval(240), Duration::from_millis(100));
+        assert!(!view.on_screen());
+    }
     assert_eq!(View::Main.interval(144), Duration::from_micros(6944));
 }
 
@@ -797,6 +808,8 @@ pub fn run(
     let models_tick = models.clone();
     let mut last_save = Instant::now();
     let mut last_hz_check = last_save;
+    let mut last_cover_check = last_save;
+    let mut covered = false;
     let mut applied_win_icon = false;
     let mut view = if start_hidden { View::Hidden } else { View::Main };
     let initial_interval = view.configure(&mixer.borrow().controls, display_hz);
@@ -873,11 +886,23 @@ pub fn run(
             }
         }
 
-        let visible = m.tray.as_ref().map_or(!m.hidden_in_tray, tray::Tray::is_visible);
+        let open = m.tray.as_ref().map_or(!m.hidden_in_tray, tray::Tray::is_visible);
+        if !open {
+            covered = false;
+        } else if covered
+            || cmd != TrayCommand::None
+            || last_cover_check.elapsed() >= COVER_CHECK_INTERVAL
+        {
+            last_cover_check = Instant::now();
+            covered = m.tray.as_ref().is_some_and(tray::Tray::is_covered);
+        }
+        let visible = open && !covered;
         let next = if visible {
             View::Main
         } else if mini_window.borrow().is_some() {
             View::Quick
+        } else if covered {
+            View::Covered
         } else {
             View::Hidden
         };
@@ -910,7 +935,7 @@ pub fn run(
         let routing_pending = m.routing_update.is_some();
         let received_report = m.tick_backend();
 
-        if view != View::Hidden {
+        if view.on_screen() {
             let muted = m.mic_muted();
             if muted != was_muted {
                 win.global::<MicState>().set_mic_muted(muted);
