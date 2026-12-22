@@ -516,6 +516,55 @@ impl EffectInfo {
         saved.mixes = self.mixes;
         saved
     }
+
+    fn new(saved: SavedEffect, class: &ClassInfo, class_id: Option<[u8; 16]>) -> Self {
+        Self {
+            name: saved.alias.clone().unwrap_or_else(|| class.name.clone()),
+            id: saved.id,
+            enabled: saved.enabled,
+            mixes: saved.mixes,
+            class_id,
+            legacy_id: saved.legacy_id.clone(),
+            processed: Arc::default(),
+            saved: Arc::new(Mutex::new(saved)),
+        }
+    }
+
+    fn rename(&mut self, name: &str, class: &ClassInfo) {
+        let name = name.trim();
+        let alias = (!name.is_empty()).then(|| name.chars().take(80).collect::<String>());
+        self.name = alias.clone().unwrap_or_else(|| class.name.clone());
+        self.snapshot().alias = alias;
+    }
+
+    pub fn copy(&self) -> SavedEffect {
+        let mut saved = self.saved();
+        saved.id = 0;
+        saved.legacy_id = None;
+        saved
+    }
+}
+
+/// A switched-off effect whose worker process has not been needed yet.
+#[derive(Clone)]
+pub struct ParkedEffect {
+    class: ClassInfo,
+    pub info: EffectInfo,
+}
+
+impl ParkedEffect {
+    pub fn open(mut saved: SavedEffect) -> Result<Self, String> {
+        saved.decode()?;
+        saved.path = local_path(&saved.path);
+        let plugin = effect(&saved.path)?;
+        let class = first_class(&Host::new(worker_path()?), &plugin, current_sandbox().as_ref())?;
+        let class_id = (plugin.format == PluginFormat::Vst3).then_some(class.id);
+        Ok(Self { info: EffectInfo::new(saved, &class, class_id), class })
+    }
+
+    pub fn rename(&mut self, name: &str) {
+        self.info.rename(name, &self.class);
+    }
 }
 
 impl EffectWorker {
@@ -561,20 +610,14 @@ impl EffectWorker {
     }
 
     pub fn rename(&mut self, name: &str) {
-        let name = name.trim();
-        let alias = (!name.is_empty()).then(|| name.chars().take(80).collect::<String>());
-        self.info.name = alias.clone().unwrap_or_else(|| self.class.name.clone());
-        self.info.snapshot().alias = alias;
+        self.info.rename(name, &self.class);
     }
 
     pub fn copy_effect(&self) -> Result<SavedEffect, String> {
         if self.snapshot_state()?.len() > MAX_STATE {
             return Err("The VST state exceeds 1 MiB".into());
         }
-        let mut saved = self.info.saved();
-        saved.id = 0;
-        saved.legacy_id = None;
-        Ok(saved)
+        Ok(self.info.copy())
     }
 
     pub fn apply_preset(
@@ -944,28 +987,19 @@ impl LiveEffect {
             return Err("The selected effect has an unsupported channel layout".into());
         }
         let frames = frames as usize;
-        let processed = Arc::new(AtomicU32::new(0));
+        let info = EffectInfo::new(saved, &class, class_id);
         let processor = Self {
             audio,
             inputs,
             silence: if inputs > 2 { vec![0.0; frames] } else { Vec::new() },
             output: vec![vec![0.0; frames]; outputs],
-            processed: processed.clone(),
+            processed: info.processed.clone(),
         };
         Ok((
             processor,
             EffectWorker {
                 instance,
-                info: EffectInfo {
-                    name: saved.alias.clone().unwrap_or_else(|| class.name.clone()),
-                    id: saved.id,
-                    enabled: saved.enabled,
-                    mixes: saved.mixes,
-                    class_id,
-                    legacy_id: saved.legacy_id.clone(),
-                    processed,
-                    saved: Arc::new(Mutex::new(saved)),
-                },
+                info,
                 class,
                 dirty: true,
                 last_request: Instant::now(),
@@ -1626,11 +1660,8 @@ mod tests {
         )
     }
 
-    #[test]
-    #[ignore = "build both binaries before running this native VST2 worker test"]
-    fn restores_all_programs_in_a_wave_link_vst2_parameter_bank() -> Result<(), String> {
-        let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
-        let path = dir.path().join("bank-fixture.dll");
+    fn build_vst2_fixture(dir: &Path) -> Result<PathBuf, String> {
+        let path = dir.join("bank-fixture.dll");
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vst2_program_bank.rs");
         let compiled = std::process::Command::new("rustc")
@@ -1642,6 +1673,10 @@ mod tests {
         if !compiled.status.success() {
             return Err(String::from_utf8_lossy(&compiled.stderr).into_owned());
         }
+        Ok(path)
+    }
+
+    fn vst2_fixture_state() -> Result<Vec<u8>, String> {
         let id = u32::from_be_bytes(*b"Tbnk");
         let mut bank = vec![0; 156];
         bank[..4].copy_from_slice(b"CcnK");
@@ -1660,8 +1695,25 @@ mod tests {
             program[56..60].copy_from_slice(&value.to_be_bytes());
             bank.extend_from_slice(&program);
         }
+        crate::legacy_effects::decode_vst2_bank(&bank, id)
+    }
+
+    #[test]
+    #[ignore = "build both binaries before running this native VST2 worker test"]
+    fn switched_off_effects_start_their_worker_on_first_use() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let path = build_vst2_fixture(dir.path())?;
+        crate::effect_rack::tests::check_parked_effects(&path, &vst2_fixture_state()?)
+    }
+
+    #[test]
+    #[ignore = "build both binaries before running this native VST2 worker test"]
+    fn restores_all_programs_in_a_wave_link_vst2_parameter_bank() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let path = build_vst2_fixture(dir.path())?;
+        let id = u32::from_be_bytes(*b"Tbnk");
         let config = Configuration { offline: true, ..Default::default() };
-        let state = crate::legacy_effects::decode_vst2_bank(&bank, id)?;
+        let state = vst2_fixture_state()?;
         let scans = AtomicU32::new(0);
         let barrier = std::sync::Barrier::new(2);
         let cold_scan = || {
