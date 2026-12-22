@@ -586,3 +586,19 @@ msgstr "Restaurer"
 msgctxt "OpenWave"
 msgid "Confirm delete"
 msgstr "Confirmer la suppression"
+
+msgctxt "OpenWave"
+msgid "Update channel"
+msgstr "Canal de mise à jour"
+
+msgctxt "OpenWave"
+msgid "Stable"
+msgstr "Stable"
+
+msgctxt "OpenWave"
+msgid "Release candidate"
+msgstr "Version candidate"
+
+msgctxt "OpenWave"
+msgid "Beta"
+msgstr "Bêta"

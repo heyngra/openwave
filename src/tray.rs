@@ -120,11 +120,22 @@ pub struct MixerInstance(HANDLE);
 
 impl MixerInstance {
     pub fn open() -> windows::core::Result<Option<Self>> {
-        let handle = unsafe { CreateMutexW(None, false, w!("Local\\OpenWaveMixer"))? };
-        if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
-            return Ok(Some(Self(handle)));
+        Self::open_with_wait(std::time::Duration::ZERO)
+    }
+
+    pub fn open_with_wait(wait: std::time::Duration) -> windows::core::Result<Option<Self>> {
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            let handle = unsafe { CreateMutexW(None, false, w!("Local\\OpenWaveMixer"))? };
+            if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+                return Ok(Some(Self(handle)));
+            }
+            let _ = unsafe { CloseHandle(handle) };
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        let _ = unsafe { CloseHandle(handle) };
         if let Ok(window) = unsafe { FindWindowW(PCWSTR::null(), w!("OpenWave")) } {
             unsafe {
                 let _ = ShowWindow(window, SW_RESTORE);

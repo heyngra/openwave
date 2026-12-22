@@ -586,3 +586,19 @@ msgstr "Obnovit"
 msgctxt "OpenWave"
 msgid "Confirm delete"
 msgstr "Potvrdit odstranění"
+
+msgctxt "OpenWave"
+msgid "Update channel"
+msgstr "Kanál aktualizací"
+
+msgctxt "OpenWave"
+msgid "Stable"
+msgstr "Stabilní"
+
+msgctxt "OpenWave"
+msgid "Release candidate"
+msgstr "Kandidát na vydání"
+
+msgctxt "OpenWave"
+msgid "Beta"
+msgstr "Beta"

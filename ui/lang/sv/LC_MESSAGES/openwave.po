@@ -586,3 +586,19 @@ msgstr "Återställ"
 msgctxt "OpenWave"
 msgid "Confirm delete"
 msgstr "Bekräfta borttagning"
+
+msgctxt "OpenWave"
+msgid "Update channel"
+msgstr "Uppdateringskanal"
+
+msgctxt "OpenWave"
+msgid "Stable"
+msgstr "Stabil"
+
+msgctxt "OpenWave"
+msgid "Release candidate"
+msgstr "Releasekandidat"
+
+msgctxt "OpenWave"
+msgid "Beta"
+msgstr "Beta"

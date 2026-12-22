@@ -57,6 +57,10 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Cargo test
         run: cargo test --locked
+      - name: xtask clippy and test
+        run: |
+          cargo clippy --locked --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path xtask/Cargo.toml
 
   check-arm64:
     runs-on: windows-latest

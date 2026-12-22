@@ -72,9 +72,12 @@ try {
         'metadata', '--locked', '--format-version', '1', '--filter-platform', $architecture
     ) | ConvertFrom-Json)
     $application = $metadata.packages | Where-Object id -EQ $metadata.resolve.root
-    if ($application.version -notmatch '^\d+\.\d+\.\d+$') {
-        throw 'Use a three-part Cargo version for Windows Installer.'
+    if ($application.version -notmatch '^\d+\.\d+\.\d+(-(beta|rc)\.\d+)?$') {
+        throw 'Use a three-part Cargo version, optionally followed by -beta.N or -rc.N.'
     }
+    # Windows Installer only accepts numbers. AllowSameVersionUpgrades in OpenWave.wxs
+    # still lets a later prerelease or the final release replace this one.
+    $msiVersion = $application.version -replace '-.*$', ''
 
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     $binaries = Join-Path $metadata.target_directory "$architecture/release"
@@ -153,14 +156,13 @@ try {
         try {
             Invoke-BuildTool $WixPath @(
                 'build', '-arch', $Platform, '-ext', 'WixToolset.UI.wixext',
-                '-d', "Payload=$stage", '-d', "OpenWaveVersion=$($application.version)",
+                '-d', "Payload=$stage", '-d', "OpenWaveVersion=$msiVersion",
                 '-d', "IconPath=$icon", '-d', "LicenseRtf=$licenseRtf",
                 '-o', $msi, (Join-Path $PSScriptRoot 'OpenWave.wxs')
             )
         } finally {
             Remove-Item -LiteralPath $licenseRtf -ErrorAction SilentlyContinue
         }
-        Copy-Item -LiteralPath $msi -Destination $stage
         $artifacts += $msi
     }
     $zip = Join-Path $release "$name-portable.zip"

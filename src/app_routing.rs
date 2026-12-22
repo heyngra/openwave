@@ -210,10 +210,10 @@ pub fn restore_saved(rules: Vec<SavedRoute>) -> Restore {
                             .is_some_and(|id| id.eq_ignore_ascii_case(target))
                     });
                     let refresh = already_routed && app.active_on_another_output(target);
-                    if !already_routed || refresh {
-                        if policy.set_route(app.pid, Some(target), refresh).is_err() {
-                            all_ok = false;
-                        }
+                    if (!already_routed || refresh)
+                        && policy.set_route(app.pid, Some(target), refresh).is_err()
+                    {
+                        all_ok = false;
                     }
                 }
                 if !routed_any || !all_ok {

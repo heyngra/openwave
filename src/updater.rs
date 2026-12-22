@@ -1,8 +1,7 @@
 use serde::Deserialize;
 use std::fs::File;
 use std::io::Write;
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::process::CommandExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
@@ -15,17 +14,21 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
     WinHttpReceiveResponse, WinHttpSendRequest,
 };
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, PWSTR};
 
+mod channel;
+mod notes;
+pub use channel::Channel;
+pub use notes::{NOTE_LINES, first_lines};
+
 pub const REPO_URL: &str = "https://github.com/heyngra/openwave";
 pub const DEFAULT_FEED: &str = "https://api.github.com/repos/heyngra/openwave";
-pub const NOTE_LINES: usize = 4;
 
 const MAX_RELEASE_JSON_BYTES: usize = 1 << 20;
 const MAX_DOWNLOAD_BYTES: u64 = 512 << 20;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssetKind {
@@ -102,7 +105,7 @@ impl Updater {
         matches!(self.phase, Phase::Checking | Phase::Downloading { .. })
     }
 
-    pub fn check(&mut self) {
+    pub fn check(&mut self, channel: Channel) {
         if self.busy() {
             return;
         }
@@ -112,9 +115,20 @@ impl Updater {
         self.rx = Some(rx);
         self.phase = Phase::Checking;
         thread::spawn(move || {
-            let result = fetch_latest_release(&feed, prefer_msi);
+            let result = fetch_latest_release(&feed, channel, prefer_msi);
             let _ = tx.send(Event::Checked(result));
         });
+    }
+
+    /// Forgets the last check, so an offer from another channel cannot be installed.
+    /// A download the user already started is left to finish.
+    pub fn reset(&mut self) {
+        if matches!(self.phase, Phase::Downloading { .. }) {
+            return;
+        }
+        self.rx = None;
+        self.release = None;
+        self.phase = Phase::Unchecked;
     }
 
     pub fn download(&mut self) {
@@ -197,8 +211,23 @@ impl Updater {
             return Err(msg);
         }
         match *kind {
-            AssetKind::Msi | AssetKind::Zip | AssetKind::Exe => {
-                spawn_update_helper(path, *kind)?;
+            AssetKind::Msi => {
+                launch_msi_installer(path)?;
+                Ok(true)
+            }
+            AssetKind::Zip => {
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("Could not locate current executable: {e}"))?;
+                let target_dir = exe
+                    .parent()
+                    .ok_or_else(|| "Could not determine application directory".to_owned())?;
+                apply_zip_update(path, &exe, target_dir)?;
+                Ok(true)
+            }
+            AssetKind::Exe => {
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("Could not locate current executable: {e}"))?;
+                apply_exe_update(path, &exe)?;
                 Ok(true)
             }
         }
@@ -240,6 +269,10 @@ struct GhAsset {
 struct GhLatest {
     tag_name: String,
     #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
     body: Option<String>,
     #[serde(default)]
     published_at: Option<String>,
@@ -252,6 +285,30 @@ struct GhLatest {
 pub fn parse_release(json: &[u8], prefer_msi: bool) -> Result<Release, String> {
     let latest: GhLatest =
         serde_json::from_slice(json).map_err(|_| "The release feed is not valid".to_owned())?;
+    release_from(latest, prefer_msi)
+}
+
+/// Picks the newest release `channel` takes from GitHub's release list.
+pub fn pick_release(json: &[u8], channel: Channel, prefer_msi: bool) -> Result<Release, String> {
+    let list: Vec<GhLatest> =
+        serde_json::from_slice(json).map_err(|_| "The release feed is not valid".to_owned())?;
+    list.into_iter()
+        .filter(|release| {
+            !release.draft
+                && channel.takes(&release.tag_name)
+                && !(release.prerelease && Channel::of(&release.tag_name) == Some(Channel::Stable))
+                && parse_semver(&release.tag_name).is_some()
+                && pick_asset(&release.assets, prefer_msi).is_some()
+        })
+        .max_by(|a, b| match (parse_semver(&a.tag_name), parse_semver(&b.tag_name)) {
+            (Some(a), Some(b)) => cmp_semver(&a, &b),
+            _ => std::cmp::Ordering::Equal,
+        })
+        .ok_or_else(|| "No published releases found on GitHub yet".to_owned())
+        .and_then(|release| release_from(release, prefer_msi))
+}
+
+fn release_from(latest: GhLatest, prefer_msi: bool) -> Result<Release, String> {
     let version = latest.tag_name.trim().trim_start_matches(['v', 'V']).trim().to_owned();
     if version.is_empty() {
         return Err("The release tag is empty".to_owned());
@@ -311,16 +368,6 @@ fn pick_asset(assets: &[GhAsset], prefer_msi: bool) -> Option<ReleaseAsset> {
         }
     }
     best.map(|(_, asset)| asset)
-}
-
-pub fn first_lines(notes: &str, max: usize) -> Vec<String> {
-    notes
-        .lines()
-        .map(|l| l.trim().trim_start_matches(['-', '*', '•']).trim())
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .take(max)
-        .map(str::to_owned)
-        .collect()
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -642,8 +689,12 @@ fn winhttp_get_with_redirects(
     Ok(())
 }
 
-fn fetch_latest_release(feed: &str, prefer_msi: bool) -> Result<Release, String> {
-    let url = format!("{feed}/releases/latest");
+fn fetch_latest_release(feed: &str, channel: Channel, prefer_msi: bool) -> Result<Release, String> {
+    // GitHub's latest release is never a prerelease, so other channels need the list.
+    let url = match channel {
+        Channel::Stable => format!("{feed}/releases/latest"),
+        _ => format!("{feed}/releases?per_page=30"),
+    };
     let mut body = Vec::new();
     winhttp_get(
         &url,
@@ -656,7 +707,10 @@ fn fetch_latest_release(feed: &str, prefer_msi: bool) -> Result<Release, String>
             Ok(())
         },
     )?;
-    parse_release(&body, prefer_msi)
+    match channel {
+        Channel::Stable => parse_release(&body, prefer_msi),
+        _ => pick_release(&body, channel, prefer_msi),
+    }
 }
 
 fn sanitize_filename(name: &str) -> String {
@@ -720,96 +774,199 @@ fn download_asset(
     Ok(dest)
 }
 
-fn ps_quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', "''"))
-}
-
-fn build_update_script(
-    pid: u32,
-    download_path: &Path,
-    kind: AssetKind,
-    exe: &Path,
-    target_dir: &Path,
-    stage_dir: &Path,
-) -> String {
-    match kind {
-        AssetKind::Msi => format!(
-            concat!(
-                "$ErrorActionPreference = 'Stop'\n",
-                "Wait-Process -Id {pid} -ErrorAction SilentlyContinue\n",
-                "Start-Sleep -Milliseconds 400\n",
-                "$msi = {msi}\n",
-                "$proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i \"' + $msi + '\" /passive /norestart') -Wait -PassThru\n",
-                "if ($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 3010) {{\n",
-                "    Start-Process -FilePath {launch}\n",
-                "    Remove-Item -Force $msi -ErrorAction SilentlyContinue\n",
-                "}}\n",
-                "Remove-Item -Force $PSCommandPath -ErrorAction SilentlyContinue\n",
-            ),
-            pid = pid,
-            msi = ps_quote(download_path),
-            launch = ps_quote(exe),
-        ),
-        AssetKind::Zip => format!(
-            concat!(
-                "$ErrorActionPreference = 'Stop'\n",
-                "Wait-Process -Id {pid} -ErrorAction SilentlyContinue\n",
-                "Start-Sleep -Milliseconds 400\n",
-                "$stage = {stage}\n",
-                "if (Test-Path $stage) {{ Remove-Item -Recurse -Force $stage }}\n",
-                "Expand-Archive -Path {zip} -DestinationPath $stage -Force\n",
-                "$exe = Get-ChildItem -Path $stage -Filter 'openwave.exe' -Recurse | Select-Object -First 1\n",
-                "if (-not $exe) {{ throw 'openwave.exe not found in archive' }}\n",
-                "$srcDir = $exe.Directory.FullName\n",
-                "Copy-Item -Path (Join-Path $srcDir '*') -Destination {dest} -Recurse -Force\n",
-                "Start-Process -FilePath {launch}\n",
-                "Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue\n",
-                "Remove-Item -Force {zip} -ErrorAction SilentlyContinue\n",
-                "Remove-Item -Force $PSCommandPath -ErrorAction SilentlyContinue\n",
-            ),
-            pid = pid,
-            stage = ps_quote(stage_dir),
-            zip = ps_quote(download_path),
-            dest = ps_quote(target_dir),
-            launch = ps_quote(exe),
-        ),
-        AssetKind::Exe => format!(
-            concat!(
-                "$ErrorActionPreference = 'Stop'\n",
-                "Wait-Process -Id {pid} -ErrorAction SilentlyContinue\n",
-                "Start-Sleep -Milliseconds 400\n",
-                "Copy-Item -Path {src} -Destination {launch} -Force\n",
-                "Start-Process -FilePath {launch}\n",
-                "Remove-Item -Force {src} -ErrorAction SilentlyContinue\n",
-                "Remove-Item -Force $PSCommandPath -ErrorAction SilentlyContinue\n",
-            ),
-            pid = pid,
-            src = ps_quote(download_path),
-            launch = ps_quote(exe),
-        ),
+/// Removes leftover `.old` binaries from a portable self-update and old downloaded update files.
+pub fn cleanup_after_update() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        cleanup_old_binaries(dir);
+    }
+    let updates_dir = std::env::temp_dir().join("openwave-updates");
+    if let Ok(entries) = std::fs::read_dir(&updates_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 }
 
-fn spawn_update_helper(download_path: &Path, kind: AssetKind) -> Result<(), String> {
-    let exe =
-        std::env::current_exe().map_err(|e| format!("Could not locate current executable: {e}"))?;
-    let target_dir =
-        exe.parent().ok_or_else(|| "Could not determine application directory".to_owned())?;
-    let pid = std::process::id();
-    let updates_dir = std::env::temp_dir().join("openwave-updates");
-    let script_path = updates_dir.join(format!("apply-update-{pid}.ps1"));
-    let stage_dir = updates_dir.join(format!("stage-{pid}"));
-    let script = build_update_script(pid, download_path, kind, &exe, target_dir, &stage_dir);
+fn cleanup_old_binaries(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".old"))
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
 
-    std::fs::write(&script_path, script)
-        .map_err(|e| format!("Could not write updater script: {e}"))?;
+fn msiexec_path() -> Result<PathBuf, String> {
+    let mut system = [0_u16; 32_768];
+    let length = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
+    if length == 0 || length >= system.len() {
+        return Err("Windows Installer path unavailable".to_owned());
+    }
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(&system[..length])).join("msiexec.exe"))
+}
 
-    Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script_path)
-        .creation_flags(CREATE_NO_WINDOW)
+fn msi_install_args(download_path: &Path) -> Vec<std::ffi::OsString> {
+    vec![
+        "/i".into(),
+        download_path.as_os_str().to_owned(),
+        "/passive".into(),
+        "/norestart".into(),
+        "LAUNCHOPENWAVE=1".into(),
+    ]
+}
+
+fn launch_msi_installer(download_path: &Path) -> Result<(), String> {
+    let msiexec = msiexec_path()?;
+    Command::new(msiexec)
+        .args(msi_install_args(download_path))
         .spawn()
-        .map_err(|e| format!("Could not start update helper: {e}"))?;
+        .map_err(|e| format!("Could not start Windows Installer: {e}"))?;
+    Ok(())
+}
+
+fn extract_zip_to(archive_path: &Path, stage_dir: &Path) -> Result<(), String> {
+    let file =
+        File::open(archive_path).map_err(|e| format!("Could not open update archive: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Could not read update archive: {e}"))?;
+    std::fs::create_dir_all(stage_dir)
+        .map_err(|e| format!("Could not create staging directory: {e}"))?;
+    for i in 0..archive.len() {
+        let mut entry =
+            archive.by_index(i).map_err(|e| format!("Could not read archive entry: {e}"))?;
+        let Some(rel) = entry.enclosed_name() else {
+            return Err("Update archive contains an invalid path".to_owned());
+        };
+        let out_path = stage_dir.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out_path)
+                .map_err(|e| format!("Could not create directory from archive: {e}"))?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Could not create directory from archive: {e}"))?;
+            }
+            let mut out = File::create(&out_path)
+                .map_err(|e| format!("Could not extract update file: {e}"))?;
+            std::io::copy(&mut entry, &mut out)
+                .map_err(|e| format!("Could not write extracted update file: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn find_dir_containing_exe(root: &Path, exe_name: &str) -> Option<PathBuf> {
+    let candidate = root.join(exe_name);
+    if candidate.is_file() {
+        return Some(root.to_path_buf());
+    }
+    let entries = std::fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir()
+            && let Some(found) = find_dir_containing_exe(&path, exe_name)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn old_backup_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".old");
+    PathBuf::from(name)
+}
+
+fn replace_file_safely(src: &Path, dest: &Path) -> Result<(), String> {
+    if !dest.exists() {
+        std::fs::copy(src, dest)
+            .map(|_| ())
+            .map_err(|e| format!("Could not copy {}: {e}", dest.display()))?;
+        return Ok(());
+    }
+    let backup = old_backup_path(dest);
+    let _ = std::fs::remove_file(&backup);
+    if std::fs::rename(dest, &backup).is_ok() {
+        if let Err(err) = std::fs::copy(src, dest) {
+            let _ = std::fs::rename(&backup, dest);
+            return Err(format!("Could not replace {}: {err}", dest.display()));
+        }
+        Ok(())
+    } else {
+        std::fs::copy(src, dest)
+            .map(|_| ())
+            .map_err(|e| format!("Could not replace {}: {e}", dest.display()))
+    }
+}
+
+fn copy_dir_replacing(src_dir: &Path, dest_dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Could not prepare {}: {e}", dest_dir.display()))?;
+    let entries = std::fs::read_dir(src_dir)
+        .map_err(|e| format!("Could not read staged update folder: {e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Could not read staged update entry: {e}"))?;
+        let src_path = entry.path();
+        let dest_path = dest_dir.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_replacing(&src_path, &dest_path)?;
+        } else {
+            replace_file_safely(&src_path, &dest_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn install_zip_into(
+    download_path: &Path,
+    target_dir: &Path,
+    stage_dir: &Path,
+) -> Result<(), String> {
+    if stage_dir.exists() {
+        let _ = std::fs::remove_dir_all(stage_dir);
+    }
+    let result = (|| {
+        extract_zip_to(download_path, stage_dir)?;
+        let src_dir = find_dir_containing_exe(stage_dir, "openwave.exe")
+            .ok_or_else(|| "openwave.exe not found in update archive".to_owned())?;
+        copy_dir_replacing(&src_dir, target_dir)
+    })();
+    let _ = std::fs::remove_dir_all(stage_dir);
+    result
+}
+
+fn apply_zip_update(download_path: &Path, exe: &Path, target_dir: &Path) -> Result<(), String> {
+    let stage_dir =
+        std::env::temp_dir().join("openwave-updates").join(format!("stage-{}", std::process::id()));
+    install_zip_into(download_path, target_dir, &stage_dir)?;
+    let _ = std::fs::remove_file(download_path);
+    Command::new(exe)
+        .arg("--after-update")
+        .spawn()
+        .map_err(|e| format!("Could not relaunch OpenWave after update: {e}"))?;
+    Ok(())
+}
+
+fn apply_exe_update(download_path: &Path, exe: &Path) -> Result<(), String> {
+    replace_file_safely(download_path, exe)?;
+    let _ = std::fs::remove_file(download_path);
+    Command::new(exe)
+        .arg("--after-update")
+        .spawn()
+        .map_err(|e| format!("Could not relaunch OpenWave after update: {e}"))?;
     Ok(())
 }
 
@@ -869,6 +1026,42 @@ mod tests {
     }
 
     #[test]
+    fn each_channel_picks_its_newest_release() {
+        let release = |tag: &str, extra: &str| {
+            format!(
+                r#"{{"tag_name":"{tag}"{extra},"assets":[{{"name":"OpenWave-win-x64.msi","size":1,"browser_download_url":"https://example.com/a.msi"}},{{"name":"OpenWave-win-arm64.msi","size":1,"browser_download_url":"https://example.com/b.msi"}}]}}"#
+            )
+        };
+        let pre = r#","prerelease":true"#;
+        let list = format!(
+            "[{}]",
+            [
+                release("v0.3.0-beta.1", pre),
+                release("v0.2.0", ""),
+                release("v0.3.0-rc.1", pre),
+                release("v0.2.1-rc.2", pre),
+                release("v0.4.0", r#","draft":true"#),
+                release("v0.5.0", pre),
+                release("v0.6.0-alpha.1", pre),
+            ]
+            .join(",")
+        );
+        for (channel, expected) in [
+            (Channel::Stable, "0.2.0"),
+            (Channel::Candidate, "0.3.0-rc.1"),
+            (Channel::Beta, "0.3.0-rc.1"),
+        ] {
+            assert_eq!(pick_release(list.as_bytes(), channel, true).unwrap().version, expected);
+        }
+        let betas = format!("[{}]", release("v0.3.0-beta.1", pre));
+        assert!(pick_release(betas.as_bytes(), Channel::Candidate, true).is_err());
+        assert_eq!(
+            pick_release(betas.as_bytes(), Channel::Beta, true).unwrap().version,
+            "0.3.0-beta.1"
+        );
+    }
+
+    #[test]
     fn formats_byte_sizes_cleanly() {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(10 * 1024), "10 KB");
@@ -876,21 +1069,49 @@ mod tests {
     }
 
     #[test]
-    fn msi_update_script_runs_passive_install_and_relaunches() {
-        let script = build_update_script(
-            4242,
-            Path::new(r"C:\Users\John Doe\AppData\Local\Temp\OpenWave-0.2.0-win-x64.msi"),
-            AssetKind::Msi,
-            Path::new(r"C:\Program Files\OpenWave\openwave.exe"),
-            Path::new(r"C:\Program Files\OpenWave"),
-            Path::new(r"C:\Temp\stage"),
+    fn msi_install_args_pass_passive_norestart_and_relaunch() {
+        let msi = Path::new(r"C:\Users\John Doe\AppData\Local\Temp\OpenWave-0.2.0-win-x64.msi");
+        let args = msi_install_args(msi);
+        assert_eq!(
+            args,
+            vec![
+                std::ffi::OsString::from("/i"),
+                msi.as_os_str().to_owned(),
+                std::ffi::OsString::from("/passive"),
+                std::ffi::OsString::from("/norestart"),
+                std::ffi::OsString::from("LAUNCHOPENWAVE=1"),
+            ]
         );
-        assert!(script.contains("Wait-Process -Id 4242"));
-        assert!(script.contains("msiexec.exe"));
-        assert!(script.contains("/passive"));
-        assert!(script.contains("/norestart"));
-        assert!(
-            script.contains("Start-Process -FilePath 'C:\\Program Files\\OpenWave\\openwave.exe'")
-        );
+    }
+
+    #[test]
+    fn zip_update_extracts_replaces_and_cleans_up_old_binaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("app");
+        let stage = dir.path().join("stage");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("openwave.exe"), b"old-binary").unwrap();
+
+        let zip_path = dir.path().join("update.zip");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            writer.start_file("nested/openwave.exe", options).unwrap();
+            writer.write_all(b"new-binary").unwrap();
+            writer.start_file("nested/LICENSE", options).unwrap();
+            writer.write_all(b"MIT").unwrap();
+            writer.finish().unwrap();
+        }
+
+        install_zip_into(&zip_path, &target, &stage).unwrap();
+        assert_eq!(std::fs::read(target.join("openwave.exe")).unwrap(), b"new-binary");
+        assert_eq!(std::fs::read(target.join("openwave.exe.old")).unwrap(), b"old-binary");
+        assert_eq!(std::fs::read(target.join("LICENSE")).unwrap(), b"MIT");
+        assert!(!stage.exists());
+
+        cleanup_old_binaries(&target);
+        assert!(!target.join("openwave.exe.old").exists());
     }
 }

@@ -1,0 +1,27 @@
+name: OpenWave release checks
+on: workflow_dispatch
+jobs:
+  release-tests:
+    runs-on: openwave-local
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Test the application and xtask
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$OPENWAVE_ROOT"
+          test "$(git rev-parse HEAD)" = "$OPENWAVE_TEST_HEAD"
+          cargo test --locked
+          cargo test --locked --manifest-path xtask/Cargo.toml
+          test "$(git rev-parse HEAD)" = "$OPENWAVE_TEST_HEAD"
+
+      - name: Package the Stream Deck plugin, MSI and portable ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$OPENWAVE_ROOT"
+          pwsh -NoProfile -File streamdeck-plugin/pack.ps1
+          pwsh -NoProfile -File packaging/build-windows.ps1
+          test "$(git rev-parse HEAD)" = "$OPENWAVE_TEST_HEAD"
+          printf '%s' "$OPENWAVE_TEST_HEAD" > "$OPENWAVE_RECEIPT"

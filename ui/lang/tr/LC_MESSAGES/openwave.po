@@ -586,3 +586,19 @@ msgstr "Geri yükle"
 msgctxt "OpenWave"
 msgid "Confirm delete"
 msgstr "Silmeyi onayla"
+
+msgctxt "OpenWave"
+msgid "Update channel"
+msgstr "Güncelleme kanalı"
+
+msgctxt "OpenWave"
+msgid "Stable"
+msgstr "Kararlı"
+
+msgctxt "OpenWave"
+msgid "Release candidate"
+msgstr "Sürüm adayı"
+
+msgctxt "OpenWave"
+msgid "Beta"
+msgstr "Beta"

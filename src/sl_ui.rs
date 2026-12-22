@@ -623,6 +623,9 @@ fn apply_appearance(window: &MainWindow, config: &config::MixerConfig) {
     let language =
         LANGUAGES.iter().position(|code| *code == config.ui_language).unwrap_or_default();
     window.global::<SettingsState>().set_language(language as i32);
+    let channel = crate::updater::Channel::from_id(&config.update_channel);
+    let index = crate::updater::Channel::ALL.iter().position(|c| *c == channel).unwrap_or_default();
+    window.global::<SettingsState>().set_update_channel(index as i32);
     let _ = slint::select_bundled_translation(LANGUAGES[language]);
 }
 
@@ -1984,7 +1987,10 @@ fn wire_settings_callbacks(
         match m.updater.phase {
             crate::updater::Phase::Unchecked
             | crate::updater::Phase::UpToDate
-            | crate::updater::Phase::Failed(_) => m.updater.check(),
+            | crate::updater::Phase::Failed(_) => {
+                let channel = crate::updater::Channel::from_id(&m.config.update_channel);
+                m.updater.check(channel);
+            }
             crate::updater::Phase::Available => m.updater.download(),
             crate::updater::Phase::Ready { .. } => {
                 m.persist_config();
@@ -2004,6 +2010,23 @@ fn wire_settings_callbacks(
             }
             crate::updater::Phase::Checking | crate::updater::Phase::Downloading { .. } => {}
         }
+    });
+
+    let m = mixer.clone();
+    ss.on_set_update_channel(move |index| {
+        let Some(&channel) =
+            usize::try_from(index).ok().and_then(|index| crate::updater::Channel::ALL.get(index))
+        else {
+            return;
+        };
+        let mut m = m.borrow_mut();
+        if crate::updater::Channel::from_id(&m.config.update_channel) == channel {
+            return;
+        }
+        m.config.update_channel = channel.id().into();
+        m.persist_config();
+        m.updater.reset();
+        m.updater.check(channel);
     });
 
     let m = mixer.clone();

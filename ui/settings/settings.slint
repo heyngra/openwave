@@ -645,6 +645,17 @@ export component SettingsPage inherits Rectangle {
                                     clicked => { SettingsState.open-github(); }
                                 }
                             }
+                            Divider { }
+                            ListRow {
+                                title: @tr("OpenWave" => "Update channel");
+                                Dropdown {
+                                    width: 184px;
+                                    opens-up: true;
+                                    options: [@tr("OpenWave" => "Stable"), @tr("OpenWave" => "Release candidate"), @tr("OpenWave" => "Beta")];
+                                    current: SettingsState.update-channel;
+                                    selected(i) => { SettingsState.update-channel = i; SettingsState.set-update-channel(i); }
+                                }
+                            }
                         }
                     }
                 }
