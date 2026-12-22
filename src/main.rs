@@ -843,7 +843,9 @@ impl Mixer {
         self.poll_hardware_restore();
 
         if let Some(latest) = self.readings.take() {
-            self.snapshot = Some(latest);
+            if let Some(Ok(previous)) = self.snapshot.replace(latest) {
+                previous.recycle();
+            }
             if let Some(Ok(levels)) = &self.snapshot
                 && self.config.settings.sync_capture_slots(
                     levels.universal_mode,

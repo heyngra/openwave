@@ -125,6 +125,11 @@ fn delayed_ui_receives_newest_state_and_all_meter_peaks() {
     assert_eq!(last.virtual_readings[0].peak, [0.0; 2]);
     assert_eq!(last.virtual_readings[1].peak, [0.8, 0.6]);
     assert_eq!(last.mix_peak, [[0.8, 0.6]; 2]);
+    let reused = last.sources.as_ptr();
+    last.recycle();
+    let (sources, inputs) = spare_readings();
+    assert!(sources.is_empty() && inputs.is_empty());
+    assert_eq!(sources.as_ptr(), reused);
     assert!(readings.take().is_none());
     assert!(publish(Err("offline".into())));
     assert!(matches!(readings.take(), Some(Err(message)) if message == "offline"));
