@@ -1,13 +1,11 @@
 use super::{
     AUTOMATIC_OUTPUT, AudioEndpoint, Bus, Capture, Device, DeviceEnumerator, Direction, Reading,
-    StreamFormat, WINDOWS_DEFAULT, WasapiError, driver_mix, wave_endpoints,
+    Selection, StreamFormat, WINDOWS_DEFAULT, WasapiError, driver_mix, wave_endpoints,
 };
 use std::sync::Arc;
 
 const CHANNEL_ORDER: &[&str] =
     &["Mic In", "System", "Game", "Voice Chat", "Music", "Browser", "SFX", "Aux 1", "Aux 2"];
-const UNIVERSAL_CHANNEL_NAMES: &[&str] =
-    &["Mic In", "Aux 1", "Aux 2", "System", "Game", "Voice Chat", "Music", "Browser", "SFX"];
 
 pub(super) struct Endpoints {
     pub sources: Vec<(Reading, Option<Capture>)>,
@@ -21,13 +19,19 @@ pub(super) struct Endpoints {
     pub headphones_id: Option<String>,
     pub automatic_output: Option<usize>,
     pub universal_mode: bool,
+    /// Mic In is a regular Windows microphone although Elgato's virtual channels are present.
+    pub external_mic: bool,
+    /// Extra microphones that have no channel yet and are not captured.
+    pub unassigned_inputs: Arc<[String]>,
+    /// The automatic output is whatever Windows uses by default.
+    pub follow_default: bool,
 }
 
 impl Endpoints {
     pub fn discover(
         enumerator: &DeviceEnumerator,
         buffers: StreamFormat,
-        preferred: Option<&str>,
+        selection: &Selection,
     ) -> Result<Self, WasapiError> {
         let mut sources = Vec::new();
         let mut outputs = Vec::new();
@@ -41,8 +45,7 @@ impl Endpoints {
         let mut endpoints = Vec::new();
         for direction in [Direction::Capture, Direction::Render] {
             let collection = enumerator.get_device_collection(direction)?;
-            for device in &collection {
-                let device = device?;
+            for device in (&collection).into_iter().flatten() {
                 if wave_endpoints::virtual_serial(&device).is_some() {
                     continue;
                 }
@@ -53,12 +56,23 @@ impl Endpoints {
                 endpoints.push((device, direction, channel, instance));
             }
         }
-        let primary = primary_instance(endpoints.iter().filter_map(|e| e.3.as_deref()), preferred);
+        let primary = primary_instance(
+            endpoints.iter().filter_map(|e| e.3.as_deref()),
+            selection.primary.as_deref(),
+        );
+        wave_endpoints::set_primary(primary);
+        let owner = |name: &str| {
+            endpoints
+                .iter()
+                .filter(|e| e.1 == Direction::Render && e.2 == Some(name))
+                .filter_map(|e| e.3.as_deref())
+                .min_by_key(|instance| wave_endpoints::instance_rank(instance))
+        };
         let mut additional = 0;
         for (device, direction, channel, instance) in &endpoints {
             let direction = *direction;
             let device = device.clone();
-            let label = device.get_friendlyname()?;
+            let Ok(label) = device.get_friendlyname() else { continue };
             if instance.as_deref() != primary && instance.is_some() {
                 match (direction, channel) {
                     (Direction::Capture, Some("Mic In")) if additional < 3 => {
@@ -68,6 +82,19 @@ impl Endpoints {
                     }
                     (Direction::Render, Some("Headphones")) => {
                         outputs.push((AudioEndpoint { id: device.get_id()?, label }, device));
+                    }
+                    // The primary device has no such channel, so use the next best one.
+                    (Direction::Render, Some(name)) if owner(name) == instance.as_deref() => {
+                        let (reading, capture) = open_source(
+                            &device,
+                            buffers,
+                            name,
+                            wave_endpoints::name_from_label(&label),
+                        );
+                        if let Some(channel) = reading.channel {
+                            channel_outputs[channel] = Some(device);
+                        }
+                        sources.push((reading, capture));
                     }
                     _ => (),
                 }
@@ -115,14 +142,27 @@ impl Endpoints {
         let external_choices: Arc<[_]> =
             external_inputs.iter().map(|(input, _)| input.clone()).collect();
         let universal_mode = sources.is_empty();
-        if universal_mode && !external_inputs.is_empty() {
-            let default_capture_id = enumerator
-                .get_default_device(Direction::Capture)
-                .ok()
-                .and_then(|device| device.get_id().ok());
-            for (input_index, channel_name) in
-                plan_universal_sources(&external_choices, default_capture_id.as_deref())
-            {
+        let external_mic = !universal_mode
+            && !external_inputs.is_empty()
+            && !sources.iter().any(|(reading, _)| reading.name == "Mic In")
+            && primary.and_then(crate::wave3::DeviceModel::from_instance_id)
+                == Some(crate::wave3::DeviceModel::VirtualAudio);
+        let mut unassigned_inputs = Vec::new();
+        if (universal_mode && !external_inputs.is_empty()) || external_mic {
+            // Hardware mute and gain act on a connected Wave FX microphone, so it has to be Mic In.
+            let mic_id = external_choices
+                .iter()
+                .map(|input| &input.id)
+                .find(|id| wave_endpoints::is_wave_fx_endpoint(id))
+                .cloned()
+                .or_else(|| enumerator.get_default_device(Direction::Capture).ok()?.get_id().ok());
+            let slots = if external_mic { &[][..] } else { &selection.capture_slots };
+            let (plan, unassigned) =
+                plan_universal_sources(&external_choices, mic_id.as_deref(), slots);
+            if universal_mode {
+                unassigned_inputs = unassigned;
+            }
+            for (input_index, channel_name) in plan {
                 let (endpoint, device) = &external_inputs[input_index];
                 if channel_name == "Mic In" {
                     microphone = Some(device.clone());
@@ -136,13 +176,15 @@ impl Endpoints {
                 .position(|name| *name == reading.name)
                 .unwrap_or(CHANNEL_ORDER.len())
         });
+        let mut follow_default = false;
         if selected.is_none() {
             selected = enumerator
                 .get_default_device(Direction::Render)
                 .ok()
                 .and_then(|device| device.get_id().ok())
-                .and_then(|id| outputs.iter().position(|(output, _)| output.id == id))
-                .or_else(|| (!outputs.is_empty()).then_some(0));
+                .and_then(|id| outputs.iter().position(|(output, _)| output.id == id));
+            follow_default = selected.is_some();
+            selected = selected.or_else(|| (!outputs.is_empty()).then_some(0));
         }
         let automatic_output = selected;
 
@@ -160,6 +202,9 @@ impl Endpoints {
             headphones_id,
             automatic_output,
             universal_mode,
+            external_mic,
+            unassigned_inputs: unassigned_inputs.into(),
+            follow_default,
         })
     }
 }
@@ -201,21 +246,29 @@ fn open_source(
     }
 }
 
-pub(super) fn plan_universal_sources<'a>(
-    endpoints: &'a [AudioEndpoint],
-    default_capture_id: Option<&str>,
-) -> impl Iterator<Item = (usize, &'a str)> {
-    let default =
-        default_capture_id.and_then(|id| endpoints.iter().position(|endpoint| endpoint.id == id));
-    default
-        .into_iter()
-        .chain((0..endpoints.len()).filter(move |&i| Some(i) != default))
-        .enumerate()
-        .map(|(slot, index)| {
-            let name =
-                UNIVERSAL_CHANNEL_NAMES.get(slot).copied().unwrap_or(&endpoints[index].label);
-            (index, name)
-        })
+/// Picks the channel for each microphone, and lists the ones that still need a channel.
+pub(super) fn plan_universal_sources(
+    endpoints: &[AudioEndpoint],
+    mic_id: Option<&str>,
+    slots: &[(String, usize)],
+) -> (Vec<(usize, &'static str)>, Vec<String>) {
+    let mic = mic_id
+        .and_then(|id| endpoints.iter().position(|endpoint| endpoint.id == id))
+        .or_else(|| (!endpoints.is_empty()).then_some(0));
+    let mut plan: Vec<_> = mic.map(|index| (index, driver_mix::CHANNELS[0])).into_iter().collect();
+    let mut unassigned = Vec::new();
+    for (index, endpoint) in endpoints.iter().enumerate().filter(|(i, _)| Some(*i) != mic) {
+        let channel = slots
+            .iter()
+            .find(|(id, _)| *id == endpoint.id)
+            .and_then(|(_, channel)| driver_mix::CHANNELS.get(*channel).copied())
+            .filter(|name| plan.iter().all(|(_, used)| used != name));
+        match channel {
+            Some(name) => plan.push((index, name)),
+            None => unassigned.push(endpoint.id.clone()),
+        }
+    }
+    (plan, unassigned)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,6 +294,8 @@ pub(super) struct MonitorOutput {
     target: MonitorTarget,
     default_device: Option<Device>,
     default_id: Option<String>,
+    /// Stay on the last physical device when Windows switches to an OpenWave channel.
+    keep_last: bool,
 }
 
 impl MonitorOutput {
@@ -253,6 +308,7 @@ impl MonitorOutput {
             target: MonitorTarget::Selected(selected),
             default_device: None,
             default_id: None,
+            keep_last: false,
         }
     }
 
@@ -261,8 +317,10 @@ impl MonitorOutput {
         id: String,
         outputs: &[(AudioEndpoint, Device)],
         automatic: Option<usize>,
+        follow_default: bool,
     ) {
-        if id == WINDOWS_DEFAULT {
+        self.keep_last = id == AUTOMATIC_OUTPUT && follow_default;
+        if id == WINDOWS_DEFAULT || self.keep_last {
             self.selected_id = Some(Arc::from(WINDOWS_DEFAULT));
             return;
         }
@@ -287,7 +345,11 @@ impl MonitorOutput {
         if target != MonitorTarget::Default || !(changed || default_changed || retry) {
             return changed;
         }
-        self.default_device = default_monitor_device(enumerator);
+        let device = default_monitor_device(enumerator);
+        if device.is_none() && self.keep_last && self.default_device.is_some() && !changed {
+            return false;
+        }
+        self.default_device = device;
         let id = self.default_device.as_ref().and_then(|device| device.get_id().ok());
         let reopen = changed || id != self.default_id || id.is_none();
         self.default_id = id;

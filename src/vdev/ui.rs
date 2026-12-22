@@ -237,7 +237,7 @@ pub(super) fn wire(window: &MainWindow, mixer: &Rc<RefCell<Mixer>>, first_run: b
             let current_request =
                 baseline.borrow_mut().take().as_ref() == Some(&m.config.virtual_mixer);
             match result {
-                Ok(Response::Active(mut graph)) => {
+                Ok(Response::Active(mut graph, warning)) => {
                     if current_request {
                         m.config.virtual_channel_mix.retain(|id, _| {
                             graph.config.devices.iter().any(|device| &device.spec.id == id)
@@ -245,7 +245,10 @@ pub(super) fn wire(window: &MainWindow, mixer: &Rc<RefCell<Mixer>>, first_run: b
                         m.config.virtual_racks.retain(|id, _| {
                             graph.config.devices.iter().any(|d| &d.spec.id == id)
                         });
-                        m.virtual_hosts.retain(|id, _| graph.pcm.iter().any(|(key, _)| key == id));
+                        m.virtual_hosts.retain(|id, _| {
+                            crate::driver_mix::channel(id).is_some()
+                                || graph.pcm.iter().any(|(key, _)| key == id)
+                        });
                     } else {
                         graph.restore(&m.config.settings);
                     }
@@ -266,7 +269,7 @@ pub(super) fn wire(window: &MainWindow, mixer: &Rc<RefCell<Mixer>>, first_run: b
                         }
                     }
                     m.virtual_graph = Some(graph);
-                    settings.set_virtual_status("".into());
+                    settings.set_virtual_status(warning.unwrap_or_default().into());
                     sync(&window, &m);
                 }
                 Ok(Response::RestartRequired(config, attach_error)) => {

@@ -68,8 +68,8 @@ export component CompactMixer inherits Rectangle {
             list := VerticalLayout {
                 spacing: 4px;
                 for ch in MixerState.channels: Rectangle {
-                    visible: !ch.hidden && ch.available;
-                    height: (!ch.hidden && ch.available) ? 30px : 0px;
+                    visible: !ch.hidden && !ch.absent && ch.available;
+                    height: (!ch.hidden && !ch.absent && ch.available) ? 30px : 0px;
                     HorizontalLayout {
                         spacing: 8px;
                         Icon {

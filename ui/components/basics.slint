@@ -357,7 +357,7 @@ export component Dropdown inherits Rectangle {
         if root.icon.width > 0: Icon { y: (parent.height - self.height) / 2; source: root.icon; tint: Theme.text; size: 15px; }
         Text {
             horizontal-stretch: 1;
-            text: root.current == 0 && root.first-label != "" ? root.first-label : root.options.length > 0 ? root.options[root.current] : "";
+            text: root.current < 0 ? @tr("OpenWave" => "Not connected") : root.current == 0 && root.first-label != "" ? root.first-label : root.options.length > 0 ? root.options[root.current] : "";
             color: Theme.text;
             font-size: Theme.font-small;
             font-weight: 500;

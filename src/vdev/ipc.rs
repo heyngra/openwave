@@ -57,6 +57,12 @@ pub fn driver_path() -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Whether attaching works without asking the user for administrator rights.
+pub(super) fn attaches_silently() -> bool {
+    super::service::use_service().is_ok_and(|service| service)
+        || unsafe { IsUserAnAdmin().as_bool() }
+}
+
 pub(crate) fn attach(request: Attach, driver: &Path) -> Result<(), String> {
     if super::service::use_service()? {
         return super::service::attach(request);

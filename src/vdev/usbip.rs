@@ -18,12 +18,14 @@ const MAX_CONNECTIONS: usize = 64;
 const MAX_TRANSFER: usize = 128 * 1024;
 const MAX_ISO_PACKETS: usize = 1024;
 const RING_FRAMES: u32 = 4096;
+const MAX_SHORT_CONNECTIONS: u32 = 5;
 
 pub struct Pcm {
     slots: Box<[AtomicU64]>,
     published: AtomicU32,
     transfer_frames: AtomicU32,
     low_latency: AtomicBool,
+    attached: AtomicBool,
 }
 
 impl Default for Pcm {
@@ -33,11 +35,17 @@ impl Default for Pcm {
             published: AtomicU32::new(0),
             transfer_frames: AtomicU32::new(0),
             low_latency: AtomicBool::new(false),
+            attached: AtomicBool::new(false),
         }
     }
 }
 
 impl Pcm {
+    /// Whether Windows currently has this device connected.
+    pub fn is_attached(&self) -> bool {
+        self.attached.load(Ordering::Acquire)
+    }
+
     pub fn set_low_latency(&self, enabled: bool) {
         self.low_latency.store(enabled, Ordering::Relaxed);
     }
@@ -196,6 +204,7 @@ pub(crate) struct Export {
     pub pcm: Arc<Pcm>,
     connection: Mutex<Option<TcpStream>>,
     removed: AtomicBool,
+    short_connections: AtomicU32,
 }
 
 impl Export {
@@ -206,6 +215,7 @@ impl Export {
             pcm: Arc::new(Pcm::default()),
             connection: Mutex::new(None),
             removed: AtomicBool::new(false),
+            short_connections: AtomicU32::new(0),
         }
     }
 
@@ -334,10 +344,12 @@ fn serve(mut socket: TcpStream, exports: &Exports) -> io::Result<()> {
             socket.set_read_timeout(None)?;
             *connection = Some(clone);
             drop(connection);
+            let connected = Instant::now();
             let result = (|| {
                 let mut reply = op_reply(IMPORT, 0).to_vec();
                 reply.extend(export_descriptor(&export));
                 socket.write_all(&reply)?;
+                export.pcm.attached.store(true, Ordering::Release);
                 let spec =
                     export.spec.lock().map_err(|_| invalid("USB/IP device unavailable"))?.clone();
                 transfers(&mut socket, &spec, &export.pcm)
@@ -345,9 +357,44 @@ fn serve(mut socket: TcpStream, exports: &Exports) -> io::Result<()> {
             if let Ok(mut connection) = export.connection.lock() {
                 connection.take();
             }
+            export.pcm.attached.store(false, Ordering::Release);
+            let port = socket.local_addr()?.port();
+            drop(socket);
+            if connected.elapsed() >= Duration::from_secs(10) {
+                export.short_connections.store(0, Ordering::Relaxed);
+            }
+            if export.short_connections.fetch_add(1, Ordering::Relaxed) < MAX_SHORT_CONNECTIONS {
+                reconnect(&export, port);
+            }
             result
         }
         _ => Err(invalid("Unsupported USB/IP operation")),
+    }
+}
+
+/// Attaches a device again after Windows dropped it, for example across sleep.
+fn reconnect(export: &Export, port: u16) {
+    let done = || {
+        export.removed.load(Ordering::Acquire)
+            || export.connection.lock().map_or(true, |connection| connection.is_some())
+    };
+    for delay in [1, 2, 5, 10, 20, 30] {
+        let deadline = Instant::now() + Duration::from_secs(delay);
+        while Instant::now() < deadline {
+            if done() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        // An administrator prompt out of nowhere would be worse than a missing device.
+        if done() || !super::ipc::attaches_silently() {
+            return;
+        }
+        let attached = super::ipc::Attach::new(port, export.bus)
+            .and_then(|request| super::ipc::attach(request, &super::ipc::driver_path()?));
+        if attached.is_ok() {
+            return;
+        }
     }
 }
 

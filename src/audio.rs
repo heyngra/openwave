@@ -23,7 +23,7 @@ use wasapi::{
 };
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
-    AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_E_DEVICE_INVALIDATED,
+    AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_E_DEVICE_INVALIDATED,
     AUDCLNT_E_RESOURCES_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING,
 };
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
@@ -146,6 +146,14 @@ fn snapshot_due(
     true
 }
 
+/// The devices the engine should use, chosen by the UI thread.
+#[derive(Clone, Default)]
+pub struct Selection {
+    pub primary: Option<String>,
+    /// Channels for extra microphones when there is no Elgato driver, by endpoint ID.
+    pub capture_slots: Vec<(String, usize)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Reading {
     pub name: Cow<'static, str>,
@@ -155,6 +163,8 @@ pub struct Reading {
     pub stereo_peak: [f32; 2],
     pub monitor: Level,
     stream: Level,
+    /// Silences this source in every mix, including ones with their own level for it.
+    pub(crate) cut: bool,
     pub error: Option<String>,
 }
 
@@ -198,6 +208,9 @@ pub struct Levels {
     pub endpoint_error: Option<(usize, String)>,
     pub builtin_meters: [openwave::builtin_dsp::BuiltinEffectMeters; driver_mix::CHANNELS.len()],
     pub universal_mode: bool,
+    pub external_mic: bool,
+    pub unassigned_inputs: Arc<[String]>,
+    pub custom_playback_error: Option<String>,
     pub latency: Latency,
 }
 
@@ -233,6 +246,7 @@ impl Reading {
             stereo_peak: [0.0; 2],
             monitor: Level::new(if name == "Mic In" { 0.0 } else { 1.0 }),
             stream: Level::new(1.0),
+            cut: false,
             error,
         }
     }
@@ -298,7 +312,14 @@ pub enum Control {
     VirtualMaster(String, Level),
     VirtualPlayback(String, Option<String>),
     VirtualChannelMix(String, crate::vdev_mixer::ChannelMix),
-    Refresh(StreamFormat, Option<String>),
+    Refresh(StreamFormat, Selection),
+    /// Mix in OpenWave because the Elgato driver can't. `mic_mute` makes muting Mic In in both
+    /// mixes silence it everywhere, for microphones without a hardware mute.
+    SoftwareMix {
+        enabled: bool,
+        mic_mute: bool,
+    },
+    StripEffects(usize, Option<crate::virtual_effects::Shared>),
     Monitor(bool),
     MonitorLevel(Cow<'static, str>, Level),
     MonitorMaster(Level),
@@ -360,13 +381,14 @@ pub fn start() -> (Latest<Snapshot>, Controls) {
 }
 
 pub fn start_with_buffers(buffers: Buffers) -> (Latest<Snapshot>, Controls) {
-    let (receiver, control, _) = start_worker(StreamFormat::new(buffers, SAMPLE_RATE), None);
+    let (receiver, control, _) =
+        start_worker(StreamFormat::new(buffers, SAMPLE_RATE), Selection::default());
     (receiver, control)
 }
 
 pub fn start_worker(
     mut format: StreamFormat,
-    mut primary: Option<String>,
+    mut selection: Selection,
 ) -> (Latest<Snapshot>, Controls, thread::JoinHandle<()>) {
     let (publish, receiver) = Latest::channel_with(merge_peaks);
     let (control, commands) = Controls::channel();
@@ -387,7 +409,7 @@ pub fn start_worker(
                         &publish,
                         &commands,
                         wake.as_deref(),
-                        (format, primary.as_deref()),
+                        (format, &selection),
                         &mut sound_check,
                         &mut sound_check_dsp,
                         &mut virtual_graph,
@@ -414,7 +436,7 @@ pub fn start_worker(
                         sound_check = SoundCheck::new(next.sample_rate);
                         sound_check_dsp.set_sample_rate(next.sample_rate as f64);
                     }
-                    primary = id;
+                    selection = id;
                     format = next;
                 }
                 unsafe { wasapi::deinitialize() };
@@ -433,11 +455,11 @@ fn run_audio_session(
     publish: &impl Fn(Snapshot) -> bool,
     commands: &Receiver<Control>,
     wake: Option<&AudioEvent>,
-    (buffers, primary): (StreamFormat, Option<&str>),
+    (buffers, selection): (StreamFormat, &Selection),
     sound_check: &mut SoundCheck,
     sound_check_dsp: &mut BuiltinEffectChain,
     virtual_graph: &mut Option<crate::vdev_mixer::Graph>,
-) -> Result<Option<(StreamFormat, Option<String>)>, WasapiError> {
+) -> Result<Option<(StreamFormat, Selection)>, WasapiError> {
     let enumerator = DeviceEnumerator::new()?;
     let (default_changed, notifications) = mpsc::sync_channel(1);
     let mut callbacks = DeviceEventCallbacks::new();
@@ -454,7 +476,7 @@ fn run_audio_session(
         }
     });
     let _notifications = enumerator.register_notification_callback(callbacks).ok();
-    let mut devices = Endpoints::discover(&enumerator, buffers, primary)?;
+    let mut devices = Endpoints::discover(&enumerator, buffers, selection)?;
     let mut output = MonitorOutput::new(&devices);
     let sources = &mut devices.sources;
     let mut external: [_; driver_mix::CHANNELS.len()] = std::array::from_fn(|_| None);
@@ -473,6 +495,15 @@ fn run_audio_session(
     let mut custom_playback: std::collections::HashMap<String, (String, Render)> =
         std::collections::HashMap::new();
     let mut custom_playback_dirty = true;
+    let mut custom_playback_status = MonitorStatus::Off;
+    let mut software_mix = false;
+    let mut software_mic_mute = true;
+    let mut stream_selected: Option<String> = None;
+    let mut stream_dirty = false;
+    let mut software_stream: Option<SoftwareStream> = None;
+    let mut strip_effects: [Option<StripEffects>; driver_mix::CHANNELS.len()] =
+        std::array::from_fn(|_| None);
+    let mut next_busy_retry = Instant::now();
     let mut low_cut = None;
     let mut channel_dsp: [BuiltinEffectChain; driver_mix::CHANNELS.len()] =
         std::array::from_fn(|_| {
@@ -482,7 +513,7 @@ fn run_audio_session(
     let names: Vec<_> = sources.iter().map(|(reading, _)| reading.name.to_string()).collect();
     let mut virtual_mix = None;
     if let Some(graph) = virtual_graph.as_ref() {
-        configure_virtual_mix(&mut virtual_mix, graph, &names, sources, buffers.sample_rate);
+        configure_virtual_mix(&mut virtual_mix, graph, None, &names, sources, buffers.sample_rate);
     }
     let mut audition = Bus::Monitor;
     let mut driver_mixes = [false; 2];
@@ -509,6 +540,7 @@ fn run_audio_session(
         let mut external_changed = false;
         let mut driver_update = [false; 2];
         let mut retry_monitor = false;
+        let mut software_changed = false;
         for command in pending_command.take().into_iter().chain(commands.try_iter()) {
             state_changed = true;
             match command {
@@ -519,6 +551,7 @@ fn run_audio_session(
                     configure_virtual_mix(
                         &mut virtual_mix,
                         &graph,
+                        software_stream.as_ref(),
                         &names,
                         sources,
                         buffers.sample_rate,
@@ -571,7 +604,10 @@ fn run_audio_session(
                 Control::Audition(_) => {}
                 Control::DriverMixActive(bus, enabled) => {
                     if let Some(active) = driver_mixes.get_mut(bus as usize) {
-                        *active = enabled;
+                        // The driver's mixes leave out an external microphone.
+                        *active = enabled
+                            && !devices.external_mic
+                            && devices.mix_inputs[bus as usize].is_some();
                         driver_update[bus as usize] = true;
                     }
                 }
@@ -603,7 +639,23 @@ fn run_audio_session(
                     gain_lock_status = MonitorStatus::Off;
                     let _ = reply.send(());
                 }
-                Control::StreamPlayback(id) => stream_route.pending = Some(id),
+                Control::StreamPlayback(id) => {
+                    stream_selected = id;
+                    stream_dirty = true;
+                }
+                Control::SoftwareMix { enabled, mic_mute } => {
+                    software_mic_mute = mic_mute;
+                    if software_mix != enabled {
+                        software_mix = enabled;
+                        software_changed = true;
+                        stream_dirty = true;
+                    }
+                }
+                Control::StripEffects(channel, shared) => {
+                    if let Some(slot) = strip_effects.get_mut(channel) {
+                        *slot = shared.map(|shared| StripEffects::new(shared, buffers.sample_rate));
+                    }
+                }
                 Control::LowCut(enabled, hz80) => {
                     if enabled != low_cut.is_some()
                         || low_cut.as_ref().is_some_and(|pair: &[LowCut; 2]| pair[0].hz80 != hz80)
@@ -682,9 +734,24 @@ fn run_audio_session(
             }
         }
         if let Some(id) = pending_output {
-            output.select(id, &devices.outputs, devices.automatic_output);
+            output.select(id, &devices.outputs, devices.automatic_output, devices.follow_default);
             retry_monitor |=
                 matches!(status, MonitorStatus::Unavailable(_)) || bridge.failed_bus.is_some();
+        }
+        // Another app can hold a device exclusively. Windows doesn't say when it lets go.
+        if Instant::now() >= next_busy_retry {
+            next_busy_retry = Instant::now() + BUSY_RETRY_INTERVAL;
+            retry_monitor |= mode.enabled && status.is_busy();
+            custom_playback_dirty |= custom_playback_status.is_busy();
+            if stream_status.is_busy() && stream_route.pending.is_none() {
+                stream_route.pending = Some(stream_route.selected.clone());
+            }
+            for (route, status) in external_routes.iter_mut().zip(&external_status) {
+                if status.is_busy() && route.pending.is_none() {
+                    route.pending = Some(route.selected.clone());
+                    external_changed = true;
+                }
+            }
         }
         let target_changed = output.refresh(&enumerator, default_changed, retry_monitor);
         state_changed |= target_changed || (default_changed && output.uses_default());
@@ -704,10 +771,36 @@ fn run_audio_session(
                 }
             }
         }
-        let mut reopen = target_changed || retry_monitor || previous_mode != mode;
+        let mut reopen =
+            target_changed || retry_monitor || software_changed || previous_mode != mode;
         if reopen {
             bridge = MonitorBridge::default();
             monitor = None;
+        }
+        if std::mem::take(&mut stream_dirty) {
+            let software = software_mix
+                || devices.external_mic
+                || devices.mix_inputs[Bus::Stream as usize].is_none();
+            let (hardware, wanted) = if software {
+                (None, stream_selected.clone())
+            } else {
+                (stream_selected.clone(), None)
+            };
+            stream_route.pending = Some(hardware);
+            if software_stream.as_ref().map(|stream| &stream.device) != wanted.as_ref() {
+                stream_status = MonitorStatus::Off;
+                software_stream = wanted.map(SoftwareStream::new);
+                let empty = crate::vdev_mixer::Graph::default();
+                configure_virtual_mix(
+                    &mut virtual_mix,
+                    virtual_graph.as_ref().unwrap_or(&empty),
+                    software_stream.as_ref(),
+                    &names,
+                    sources,
+                    buffers.sample_rate,
+                );
+                graph_changed = true;
+            }
         }
         let stream_change = stream_route.take_change(stream_playback.is_some(), latency_changed);
         if let Some(id) = stream_change {
@@ -742,6 +835,7 @@ fn run_audio_session(
         }
         if graph_changed || latency_changed || custom_playback_dirty {
             custom_playback_dirty = false;
+            custom_playback_status = MonitorStatus::Off;
             if let Some(mixer) = &mut virtual_mix {
                 custom_playback.retain(|id, (dev_id, _)| {
                     !latency_changed
@@ -757,14 +851,19 @@ fn run_audio_session(
                     if custom_playback.contains_key(&output.id) {
                         continue;
                     }
-                    if let Some(index) = resolved_output(&devices.outputs, dev_id)
-                        && let (Some(render), _) = open_monitor(
-                            ultra_low_latency,
-                            Some(&devices.outputs[index].1),
-                            buffers,
-                            None,
-                        )
+                    let device = resolved_output(&devices.outputs, dev_id)
+                        .map(|index| &devices.outputs[index].1);
+                    let (render, opened) = open_monitor(ultra_low_latency, device, buffers, None);
+                    state_changed = true;
+                    if output.id == SOFTWARE_STREAM {
+                        stream_status = opened.clone();
+                    }
+                    if matches!(opened, MonitorStatus::Unavailable(_))
+                        && !custom_playback_status.is_busy()
                     {
+                        custom_playback_status = opened;
+                    }
+                    if let Some(render) = render {
                         output
                             .playback_buf
                             .set_virtual_target(buffers.sample_rate, Some(render.target_frames));
@@ -776,7 +875,9 @@ fn run_audio_session(
             }
         }
         let (current_target, render_id) = output.current(&devices.outputs);
-        let wave_headphones = is_wave_headphones(render_id, devices.headphones_id.as_deref());
+        let on_wave_headphones = is_wave_headphones(render_id, devices.headphones_id.as_deref());
+        // Without the driver's own mix, Wave headphones are played to like any other device.
+        let wave_headphones = on_wave_headphones && !software_mix;
         let direct_hp_now = direct_headphones_active && wave_headphones;
         let has_virtual_inputs = virtual_mix.as_ref().is_some_and(|mixer| !mixer.inputs.is_empty());
         let use_bridge = ultra_low_latency
@@ -895,7 +996,16 @@ fn run_audio_session(
         let source_render = render_frames.filter(|_| feed_bus.is_none());
         let poll_started = Instant::now();
         for (index, (reading, capture)) in sources.iter_mut().enumerate() {
+            reading.cut = software_mic_mute
+                && reading.name == "Mic In"
+                && reading.monitor.muted
+                && reading.stream.muted;
             if let Some(stream) = capture {
+                let effects = reading
+                    .channel
+                    .and_then(|channel| strip_effects.get_mut(channel))
+                    .and_then(Option::as_mut)
+                    .map(|effects| (effects, audition));
                 let filter = if reading.name == "Mic In" { low_cut.as_mut() } else { None };
                 let dsp = reading
                     .channel
@@ -904,7 +1014,7 @@ fn run_audio_session(
                 let check = (reading.name == "Mic In"
                     && sound_check.state == sound_check::State::Recording)
                     .then_some(&mut *sound_check);
-                match stream.read(source_render, filter, dsp, check) {
+                match stream.read(source_render, filter, dsp, effects, check) {
                     Ok(peak) => {
                         hold_peak(&mut held_source_peaks[index], peak);
                     }
@@ -945,6 +1055,11 @@ fn run_audio_session(
                 {
                     observe_invalidation(&topology_changed, &error);
                     custom_playback.remove(&output.id);
+                    let failed = MonitorStatus::Unavailable(open_error(&error));
+                    if output.id == SOFTWARE_STREAM {
+                        stream_status = failed.clone();
+                    }
+                    custom_playback_status = failed;
                     state_changed = true;
                 }
             }
@@ -1022,7 +1137,7 @@ fn run_audio_session(
                 continue;
             }
             if let Some(source) = capture {
-                match source.read(None, None, None, None) {
+                match source.read(None, None, None, None, None) {
                     Ok(peak) => {
                         hold_peak(&mut held_mix_peak[index], peak);
                     }
@@ -1072,7 +1187,7 @@ fn run_audio_session(
                 audition,
                 outputs: Arc::clone(&devices.output_choices),
                 selected_output: output.selected_id.clone(),
-                monitor_is_wave_headphones: wave_headphones,
+                monitor_is_wave_headphones: on_wave_headphones,
                 #[cfg(test)]
                 fallback_active: output.fallback_active(),
                 gain_lock: gain_lock_status.clone(),
@@ -1093,6 +1208,12 @@ fn run_audio_session(
                 endpoint_error: endpoint_error.clone(),
                 builtin_meters: std::array::from_fn(|i| channel_dsp[i].meters()),
                 universal_mode: devices.universal_mode,
+                external_mic: devices.external_mic,
+                unassigned_inputs: devices.unassigned_inputs.clone(),
+                custom_playback_error: match &custom_playback_status {
+                    MonitorStatus::Unavailable(error) => Some(error.clone()),
+                    _ => None,
+                },
                 latency: Latency::current(
                     direct_hp_now && monitor_requested,
                     bridge.active.as_ref().map(|(_, worker)| worker),
@@ -1135,6 +1256,70 @@ fn run_audio_session(
             Duration::from_millis(if ui_visible { 4 } else { 8 })
         };
         timer.sleep_or_event(delay, wake.map(|event| event.0.as_handle()));
+    }
+}
+
+const SOFTWARE_STREAM: &str = "software-stream";
+const BUSY_RETRY_INTERVAL: Duration = Duration::from_secs(3);
+const DEVICE_BUSY: &str = "Another app is using this device exclusively";
+
+fn is_busy_error(error: &WasapiError) -> bool {
+    matches!(error, WasapiError::Windows(w) if w.code() == AUDCLNT_E_DEVICE_IN_USE)
+}
+
+fn open_error(error: &WasapiError) -> String {
+    if is_busy_error(error) { DEVICE_BUSY.into() } else { error.to_string() }
+}
+
+impl MonitorStatus {
+    fn is_busy(&self) -> bool {
+        matches!(self, Self::Unavailable(error) if error == DEVICE_BUSY)
+    }
+}
+
+/// The Stream mix played straight to a device, for setups where the Elgato driver doesn't mix.
+struct SoftwareStream {
+    device: String,
+    pcm: Arc<openwave::vdev::Pcm>,
+}
+
+impl SoftwareStream {
+    fn new(device: String) -> Self {
+        Self { device, pcm: Arc::default() }
+    }
+
+    fn add_to(&self, graph: &mut crate::vdev_mixer::Graph) {
+        graph.pcm.push((SOFTWARE_STREAM.into(), self.pcm.clone()));
+        graph.config.devices.push(crate::vdev_mixer::Endpoint {
+            spec: openwave::vdev::VirtualDeviceSpec {
+                id: SOFTWARE_STREAM.into(),
+                name: Bus::Stream.name().into(),
+                direction: openwave::vdev::VirtualDirection::Output,
+                sample_rate: SAMPLE_RATE as u32,
+                channels: 2,
+            },
+            bus: Some(Bus::Stream),
+            master: None,
+            playback: Some(self.device.clone()),
+        });
+    }
+}
+
+/// Voice Focus and VST effects for a captured channel.
+struct StripEffects {
+    shared: crate::virtual_effects::Shared,
+    buffer: crate::virtual_effects::Buffer,
+    frames: usize,
+}
+
+impl StripEffects {
+    fn new(shared: crate::virtual_effects::Shared, rate: usize) -> Self {
+        let frames = frames_for_ms(rate, DEFAULT_PERIOD_MS);
+        Self {
+            shared,
+            buffer: crate::virtual_effects::Buffer::new(frames),
+            frames,
+        }
     }
 }
 
@@ -1256,7 +1441,7 @@ fn open_monitor(
     }
     match device.map(|device| Render::open_shared(device, buffers, preview)) {
         Some(Ok(render)) => (Some(render), MonitorStatus::Active),
-        Some(Err(error)) => (None, MonitorStatus::Unavailable(error.to_string())),
+        Some(Err(error)) => (None, MonitorStatus::Unavailable(open_error(&error))),
         None => (
             None,
             MonitorStatus::Unavailable(
@@ -1313,7 +1498,7 @@ fn switch_forward(
         render.filter(|r| r.client.stop_stream().and_then(|_| r.client.reset_stream()).is_ok());
     let mut source = match source.map_or_else(|| Capture::open(input, buffers), Ok) {
         Ok(source) => source,
-        Err(error) => return (None, MonitorStatus::Unavailable(error.to_string())),
+        Err(error) => return (None, MonitorStatus::Unavailable(open_error(&error))),
     };
     let render = match render.and_then(Render::restart_forward) {
         Some(render) => render,
@@ -1334,7 +1519,7 @@ fn retry_wasapi<T>(mut op: impl FnMut() -> Result<T, WasapiError>) -> Result<T, 
             Ok(value) => return Ok(value),
             Err(error) => {
                 attempt += 1;
-                if attempt >= WASAPI_OPEN_RETRIES {
+                if attempt >= WASAPI_OPEN_RETRIES || is_busy_error(&error) {
                     return Err(error);
                 }
                 thread::sleep(WASAPI_RETRY_DELAY);
@@ -1704,12 +1889,19 @@ impl DriftBuffer {
 fn configure_virtual_mix(
     current: &mut Option<crate::vdev_mixer::Mixer>,
     graph: &crate::vdev_mixer::Graph,
+    stream: Option<&SoftwareStream>,
     names: &[String],
     sources: &mut [(Reading, Option<Capture>)],
     rate: usize,
 ) {
     let mixer = current.get_or_insert_with(|| crate::vdev_mixer::Mixer::new(rate));
-    mixer.configure(graph, names);
+    if let Some(stream) = stream {
+        let mut graph = graph.clone();
+        stream.add_to(&mut graph);
+        mixer.configure(&graph, names);
+    } else {
+        mixer.configure(graph, names);
+    }
     for (_, capture) in sources.iter_mut() {
         if let Some(capture) = capture {
             if mixer.has_outputs() {
@@ -1843,6 +2035,7 @@ impl Capture {
         render: Option<usize>,
         mut filter: Option<&mut [LowCut; 2]>,
         mut dsp: Option<&mut BuiltinEffectChain>,
+        mut effects: Option<(&mut StripEffects, Bus)>,
         mut sound_check: Option<&mut SoundCheck>,
     ) -> Result<[f32; 2], WasapiError> {
         let mut peak = [0.0_f32; 2];
@@ -1883,6 +2076,26 @@ impl Capture {
             }
             if let Some(chain) = &mut dsp {
                 chain.process_frames(packet);
+            }
+            if let Some((effects, audition)) = &mut effects {
+                largest = largest.max(packet.len());
+                for part in packet.chunks(effects.frames) {
+                    let processed = effects.buffer.render(&effects.shared, part);
+                    let output = |bus: Bus| {
+                        if processed {
+                            &effects.buffer.samples[bus as usize][..part.len()]
+                        } else {
+                            part
+                        }
+                    };
+                    if let Some(target) = render {
+                        self.pending.queue_forward(output(*audition), target);
+                    }
+                    if let Some(tap) = &mut self.virtual_tap {
+                        tap.queue(output(Bus::Stream));
+                    }
+                }
+                continue;
             }
             if let Some(target) = render {
                 largest = largest.max(packet.len());
@@ -2258,7 +2471,7 @@ impl Render {
         master: f32,
         stream_playback: bool,
     ) -> Result<[f32; 2], WasapiError> {
-        let peak = source.read(Some(self.target_frames), None, None, None)?;
+        let peak = source.read(Some(self.target_frames), None, None, None, None)?;
         let frames = self.available()?;
         if frames == 0 {
             return Ok(peak);

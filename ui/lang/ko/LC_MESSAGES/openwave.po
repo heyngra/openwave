@@ -602,3 +602,7 @@ msgstr "릴리스 후보"
 msgctxt "OpenWave"
 msgid "Beta"
 msgstr "베타"
+
+msgctxt "OpenWave"
+msgid "Not connected"
+msgstr "연결되지 않음"

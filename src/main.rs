@@ -353,7 +353,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         let (r, c, w) = audio::start_worker(
             audio::StreamFormat::new(config.buffers, audio::SAMPLE_RATE),
-            config.selected_device_id.clone(),
+            audio::Selection {
+                primary: config.selected_device_id.clone(),
+                capture_slots: config.active_capture_slots(),
+            },
         );
         (r, c, Some(w), wave3::start_with_device(config.selected_device_id.clone()))
     };
@@ -368,6 +371,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         hardware,
         device: None,
         monitor_takeover_ready: false,
+        software_mix: false,
+        sent_low_cut: None,
         snapshot: None,
         active_stream_output: None,
         autosave: None,
@@ -461,6 +466,9 @@ pub(crate) struct Mixer {
     pub(crate) hardware: wave3::Controller,
     pub(crate) device: Option<wave3::Report>,
     monitor_takeover_ready: bool,
+    /// OpenWave mixes and runs effects itself because the Elgato driver isn't doing it.
+    software_mix: bool,
+    sent_low_cut: Option<(bool, bool)>,
     pub(crate) snapshot: Option<audio::Snapshot>,
     pub(crate) active_stream_output: Option<String>,
     pub(crate) config: config::MixerConfig,
@@ -585,15 +593,53 @@ impl Mixer {
         }
     }
 
+    /// The microphone's own controls, when Mic In is a microphone that has them.
+    fn mic_hardware(&self) -> Option<(&wave3::Report, &wave3::Settings)> {
+        let report = self.device.as_ref()?;
+        let settings = report.settings.as_ref().ok().filter(|s| s.has_mic_controls())?;
+        Some((report, settings))
+    }
+
+    fn has_external_mic(&self) -> bool {
+        self.audio_levels().is_some_and(|levels| levels.external_mic)
+    }
+
+    /// Whether OpenWave, not the Elgato driver, runs Voice Focus and VST effects on a channel.
+    pub(crate) fn software_effects(&self, channel: usize) -> bool {
+        self.software_mix || (channel == 0 && self.has_external_mic())
+    }
+
+    pub(crate) fn strip_effects(&self, channel: usize) -> &[plugins::EffectInfo] {
+        if self.software_effects(channel) {
+            return self
+                .virtual_hosts
+                .get(driver_mix::CHANNELS[channel])
+                .map_or(&[], |host| host.info.as_slice());
+        }
+        self.device.as_ref().map_or(&[], |report| report.racks[channel].as_slice())
+    }
+
+    pub(crate) fn strip_rack(
+        &mut self,
+        channel: usize,
+        command: RackCommand,
+    ) -> Result<(), String> {
+        if self.software_effects(channel) {
+            self.virtual_rack(driver_mix::CHANNELS[channel], command)
+        } else {
+            self.hardware.send(wave3::Control::Rack(channel, command))
+        }
+    }
+
     pub(crate) fn mic_muted(&self) -> bool {
-        self.device.as_ref().and_then(|r| r.settings.as_ref().ok()).map_or_else(
+        self.mic_hardware().map_or_else(
             || self.config.strips[0].monitor.muted && self.config.strips[0].stream.muted,
-            |s| s.muted,
+            |(_, s)| s.muted,
         )
     }
 
     pub(crate) fn toggle_mic_mute(&mut self) {
-        if let Some(report) = self.device.as_ref().filter(|r| r.settings.is_ok()) {
+        if let Some((report, _)) = self.mic_hardware() {
             self.hardware.toggle_mute(report);
         } else {
             let muted = !self.mic_muted();
@@ -608,7 +654,9 @@ impl Mixer {
     }
 
     pub(crate) fn push_sound_check_effects(&self) {
-        let vst = if self.sound_check_vst {
+        let vst = if self.sound_check_vst && self.software_effects(0) {
+            self.config.strips[0].rack.clone()
+        } else if self.sound_check_vst {
             self.device
                 .as_ref()
                 .map(|r| r.racks[0].iter().map(|e| e.saved()).collect())
@@ -676,6 +724,9 @@ impl Mixer {
         }
         self.poll_backups();
         self.serve_stream_deck();
+        for route in app_routing::take_manual_routes() {
+            self.follow_manual_route(&route.executable, Some(&route.channel));
+        }
         if let Some(restore) = &self.routing_restore {
             match restore.result.try_recv() {
                 Ok(Ok(pending)) => {
@@ -743,11 +794,6 @@ impl Mixer {
             self.removing_effects.retain(|(channel, id)| {
                 report.racks[*channel].iter().any(|effect| effect.id == *id)
             });
-            if self.device.as_ref().is_some_and(|old| old.low_cut) != report.low_cut {
-                let _ = self
-                    .controls
-                    .send(audio::Control::LowCut(report.low_cut, self.config.low_cut_80));
-            }
             for bus in [Bus::Stream, Bus::Monitor] {
                 let active = report.settings.is_ok() && report.bus(bus).enabled;
                 if self
@@ -769,14 +815,17 @@ impl Mixer {
                 let _ =
                     self.controls.send(audio::Control::DirectHeadphonesActive(direct_hp_active));
             }
+            let software_mix = report.needs_software_mix();
             let connected_changed = self.device.as_ref().is_some_and(|old| old.settings.is_ok())
                 != report.settings.is_ok();
-            self.sync_stream_playback(
-                report.settings.is_ok() && report.bus(Bus::Stream).enabled,
-                false,
-            );
+            let stream_active =
+                software_mix || (report.settings.is_ok() && report.bus(Bus::Stream).enabled);
             let monitor_ready = report.retained_monitor_cleared;
             self.device = Some(report);
+            self.software_mix = software_mix;
+            self.send_software_mix();
+            self.sync_low_cut();
+            self.sync_stream_playback(stream_active, false);
             self.set_monitor_takeover_ready(monitor_ready);
             if connected_changed && self.routing_update.is_none() {
                 self.routing_update = Some(app_routing::update(None));
@@ -795,6 +844,16 @@ impl Mixer {
 
         if let Some(latest) = self.readings.take() {
             self.snapshot = Some(latest);
+            if let Some(Ok(levels)) = &self.snapshot
+                && self.config.settings.sync_capture_slots(
+                    levels.universal_mode,
+                    &levels.unassigned_inputs,
+                    &levels.external_inputs,
+                )
+            {
+                self.persist_config();
+                self.refresh_devices();
+            }
         }
         let reconnect_delay = match self.snapshot.as_ref() {
             Some(Ok(levels)) if levels.topology_changed && self.resume_after.is_none() => {
@@ -931,13 +990,8 @@ impl Mixer {
 
     pub(crate) fn refresh_devices(&mut self) {
         let format = audio::StreamFormat::new(self.config.buffers, self.sample_rate);
-        if self
-            .controls
-            .send(audio::Control::Refresh(format, self.config.selected_device_id.clone()))
-            .is_err()
-        {
-            let (readings, controls, worker) =
-                audio::start_worker(format, self.config.selected_device_id.clone());
+        if self.controls.send(audio::Control::Refresh(format, self.audio_selection())).is_err() {
+            let (readings, controls, worker) = audio::start_worker(format, self.audio_selection());
             self.readings = readings;
             self.controls = controls;
             self.audio_worker = Some(worker);
@@ -949,9 +1003,17 @@ impl Mixer {
         self.active_stream_output = None;
         self.reconnect_after = None;
         self.apply_audio_config();
+        self.send_software_mix();
+        for (channel, name) in driver_mix::CHANNELS.iter().enumerate() {
+            if let Some(host) = self.virtual_hosts.get(*name) {
+                let _ = self
+                    .controls
+                    .send(audio::Control::StripEffects(channel, Some(host.shared.clone())));
+            }
+        }
+        self.sent_low_cut = None;
+        self.sync_low_cut();
         if let Some(report) = &self.device {
-            let _ =
-                self.controls.send(audio::Control::LowCut(report.low_cut, self.config.low_cut_80));
             for bus in [Bus::Stream, Bus::Monitor] {
                 let _ = self.controls.send(audio::Control::DriverMixActive(
                     bus,
@@ -961,14 +1023,59 @@ impl Mixer {
             let _ = self.controls.send(audio::Control::DirectHeadphonesActive(
                 report.settings.is_ok() && report.direct_headphones.is_some(),
             ));
-            self.sync_stream_playback(
-                report.settings.is_ok() && report.bus(Bus::Stream).enabled,
-                false,
-            );
         }
+        self.sync_stream_playback(self.stream_mix_active(), false);
         if self.routing_update.is_none() {
             self.routing_update = Some(app_routing::update(None));
         }
+    }
+
+    fn audio_selection(&self) -> audio::Selection {
+        audio::Selection {
+            primary: self.config.selected_device_id.clone(),
+            capture_slots: self.config.active_capture_slots(),
+        }
+    }
+
+    fn send_software_mix(&self) {
+        let _ = self.controls.send(audio::Control::SoftwareMix {
+            enabled: self.software_mix,
+            mic_mute: self.mic_hardware().is_none(),
+        });
+    }
+
+    /// The engine follows the driver's low cut only while the driver processes the microphone.
+    fn sync_low_cut(&mut self) {
+        let enabled = match &self.device {
+            Some(report) if !self.software_effects(0) => report.low_cut,
+            _ => self.config.low_cut,
+        };
+        let wanted = (enabled, self.config.low_cut_80);
+        if self.sent_low_cut != Some(wanted) {
+            self.sent_low_cut = Some(wanted);
+            let _ = self.controls.send(audio::Control::LowCut(wanted.0, wanted.1));
+        }
+    }
+
+    fn stream_mix_active(&self) -> bool {
+        self.software_mix
+            || self
+                .device
+                .as_ref()
+                .is_some_and(|r| r.settings.is_ok() && r.bus(Bus::Stream).enabled)
+    }
+
+    /// Keeps saved rules in step with a route the user just picked, so they don't undo it.
+    pub(crate) fn follow_manual_route(&mut self, executable: &str, channel: Option<&str>) {
+        self.routing_restore = None;
+        app_routing::follow_manual_route(
+            &mut self.config.settings.auto_app_routes,
+            executable,
+            channel,
+        );
+        self.config
+            .pending_app_routes
+            .retain(|rule| !rule.executable.eq_ignore_ascii_case(executable));
     }
 
     pub(crate) fn recover_hardware(&mut self) {
@@ -987,7 +1094,7 @@ impl Mixer {
 
     pub(crate) fn remember_effect(&mut self) {
         for (id, host) in &self.virtual_hosts {
-            if !host.info.is_empty() {
+            if !host.info.is_empty() && driver_mix::channel(id).is_none() {
                 self.config.virtual_racks.insert(id.clone(), host.saved());
             }
         }
@@ -1204,9 +1311,7 @@ impl Mixer {
 
     pub(crate) fn select_stream_output(&mut self, output: Option<String>) {
         self.config.stream_output = output;
-        let active =
-            self.device.as_ref().is_some_and(|r| r.settings.is_ok() && r.bus(Bus::Stream).enabled);
-        self.sync_stream_playback(active, true);
+        self.sync_stream_playback(self.stream_mix_active(), true);
     }
 
     fn sync_stream_playback(&mut self, stream_active: bool, reselected: bool) {
@@ -1270,6 +1375,8 @@ impl Mixer {
                 loaded.virtual_channel_mix = self.config.virtual_channel_mix.clone();
                 loaded.virtual_racks = self.config.virtual_racks.clone();
                 loaded.daily_backups = self.config.daily_backups;
+                loaded.capture_slots = Vec::new();
+                self.stop_strip_effects();
                 self.config = loaded;
                 self.apply_config();
                 Ok(count)
@@ -1350,6 +1457,7 @@ impl Mixer {
                         let _ = self.hardware.send(wave3::Control::Mix(bus, false));
                     }
                 }
+                self.stop_strip_effects();
                 self.virtual_hosts.clear();
                 if let Some(graph) = &mut self.virtual_graph {
                     graph.restore(&loaded.settings);

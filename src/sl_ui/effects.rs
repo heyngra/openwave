@@ -58,8 +58,9 @@ pub(super) fn rack(m: &mut Mixer, command: RackCommand) {
             m.rack_actions.pending = None;
             m.rack_actions.error = Some(error);
         }
-    } else {
-        send(m, wave3::Control::Rack(m.rack_target, command));
+    } else if let Err(error) = m.strip_rack(m.rack_target, command) {
+        m.rack_actions.pending = None;
+        m.rack_actions.error = Some(error);
     }
 }
 
@@ -137,7 +138,7 @@ fn selected_effect(mixer: &Mixer, index: i32) -> Option<&plugins::EffectInfo> {
     if let Some(id) = &mixer.rack_virtual_target {
         return mixer.virtual_hosts.get(id)?.info.get(index as usize);
     }
-    mixer.device.as_ref()?.racks[mixer.rack_target].get(index as usize)
+    mixer.strip_effects(mixer.rack_target).get(index as usize)
 }
 
 pub(super) fn wire_callbacks(window: &MainWindow, mixer: &Rc<RefCell<Mixer>>) {
@@ -261,7 +262,11 @@ pub(super) fn wire_callbacks(window: &MainWindow, mixer: &Rc<RefCell<Mixer>>) {
             }
         };
         let mut m = m.borrow_mut();
-        if let Some(id) = m.rack_virtual_target.clone() {
+        let host = m.rack_virtual_target.clone().or_else(|| {
+            m.software_effects(m.rack_target)
+                .then(|| driver_mix::CHANNELS[m.rack_target].to_owned())
+        });
+        if let Some(id) = host {
             if let Err(reason) = m.virtual_file(&id, path, save) {
                 m.rack_actions.error = Some(reason);
             }
@@ -303,7 +308,7 @@ pub(super) fn wire_callbacks(window: &MainWindow, mixer: &Rc<RefCell<Mixer>>) {
         let mut m = m.borrow_mut();
         if let Some(id) = selected_effect(&m, idx).map(|effect| effect.id) {
             let ch = m.rack_target;
-            if m.rack_virtual_target.is_none() {
+            if m.rack_virtual_target.is_none() && !m.software_effects(ch) {
                 m.removing_effects.push((ch, id));
             }
             rack(&mut m, RackCommand::Remove(id));
@@ -351,7 +356,8 @@ pub(super) fn wire_callbacks(window: &MainWindow, mixer: &Rc<RefCell<Mixer>>) {
 pub(super) fn sync(window: &MainWindow, m: &Mixer, models: &UiModels, ch: usize) {
     let fx = window.global::<EffectsState>();
     let levels = m.audio_levels();
-    let device_connected = m.device.as_ref().is_some_and(|report| report.settings.is_ok());
+    let driver_effects =
+        !m.software_effects(ch) && m.device.as_ref().is_some_and(|report| report.settings.is_ok());
     let virtual_id = m.rack_virtual_target.as_deref();
     fx.set_virtual_channel(virtual_id.is_some());
     let default_mix = std::cell::LazyCell::new(crate::vdev_mixer::ChannelMix::default);
@@ -384,7 +390,7 @@ pub(super) fn sync(window: &MainWindow, m: &Mixer, models: &UiModels, ch: usize)
 
     let dsp_meters = if let Some(id) = virtual_id {
         virtual_reading(levels, id).map(|reading| reading.dsp_meters).unwrap_or_default()
-    } else if device_connected {
+    } else if driver_effects {
         crate::asio::builtin_dsp_meters(ch)
     } else if let Some(l) = levels {
         l.builtin_meters[ch]
@@ -434,8 +440,8 @@ pub(super) fn sync(window: &MainWindow, m: &Mixer, models: &UiModels, ch: usize)
     )));
 
     let effects = match virtual_id {
-        Some(id) => m.virtual_hosts.get(id).map(|host| &host.info),
-        None => m.device.as_ref().map(|rep| &rep.racks[ch]),
+        Some(id) => m.virtual_hosts.get(id).map(|host| host.info.as_slice()),
+        None => Some(m.strip_effects(ch)),
     };
     let vsts: Vec<VstRow> = effects
         .map(|effects| {
