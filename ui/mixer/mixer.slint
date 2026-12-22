@@ -733,24 +733,28 @@ component RoutingMatrix inherits VerticalLayout {
         vertical-stretch: 1;
         content-height: rows.preferred-height;
         rows := VerticalLayout {
-            spacing: 5px;
-            for ch in MixerState.channels: HorizontalLayout {
-                height: 34px;
-                spacing: 6px;
-                Text { width: 140px; text: ch.name; color: ch.available ? Theme.text : Theme.dim; font-size: Theme.font; overflow: elide; vertical-alignment: center; }
-                for stream in [false, true]: RouteCell {
-                    gain: stream ? ch.stream : ch.monitor;
-                    muted: stream ? ch.stream-muted : ch.monitor-muted;
-                    edit(v) => {
-                        if v < 0 { MixerState.channel-mute-toggled(ch.index, ch.virtual-id, stream); }
-                        else { MixerState.channel-level-changed(ch.index, ch.virtual-id, stream, v); }
+            for ch in MixerState.channels: VerticalLayout {
+                if !ch.absent: VerticalLayout {
+                    padding-bottom: 5px;
+                    HorizontalLayout {
+                        height: 34px;
+                        spacing: 6px;
+                        Text { width: 140px; text: ch.name; color: ch.available ? Theme.text : Theme.dim; font-size: Theme.font; overflow: elide; vertical-alignment: center; }
+                        for stream in [false, true]: RouteCell {
+                            gain: stream ? ch.stream : ch.monitor;
+                            muted: stream ? ch.stream-muted : ch.monitor-muted;
+                            edit(v) => {
+                                if v < 0 { MixerState.channel-mute-toggled(ch.index, ch.virtual-id, stream); }
+                                else { MixerState.channel-level-changed(ch.index, ch.virtual-id, stream, v); }
+                            }
+                        }
+                        for mix[i] in MixerState.custom-mixes: RouteCell {
+                            private property <int> cell: (ch.index + 1) * MixerState.custom-mixes.length + i;
+                            gain: MixerState.custom-levels[cell].gain;
+                            muted: MixerState.custom-levels[cell].muted;
+                            edit(v) => { MixerState.edit-custom(mix.id, ch.raw-name, v); }
+                        }
                     }
-                }
-                for mix[i] in MixerState.custom-mixes: RouteCell {
-                    private property <int> cell: (ch.index + 1) * MixerState.custom-mixes.length + i;
-                    gain: MixerState.custom-levels[cell].gain;
-                    muted: MixerState.custom-levels[cell].muted;
-                    edit(v) => { MixerState.edit-custom(mix.id, ch.raw-name, v); }
                 }
             }
         }
@@ -842,10 +846,13 @@ export component MixerPage inherits Rectangle {
                     }
                     strip-row := HorizontalLayout {
                         height: parent.height;
-                        spacing: 8px;
+                        // Spacing lives in each strip so that skipped channels leave no gap.
                         for ch in MixerState.channels: HorizontalLayout {
-                            horizontal-stretch: ch.hidden ? 0 : 1;
-                            if !ch.hidden: ChannelStrip { ch: ch; }
+                            horizontal-stretch: ch.hidden || ch.absent ? 0 : 1;
+                            if !ch.hidden && !ch.absent: HorizontalLayout {
+                                padding-right: 8px;
+                                ChannelStrip { ch: ch; }
+                            }
                         }
                         AddChannelTile { clicked => { root.add-target = 0; } }
                     }

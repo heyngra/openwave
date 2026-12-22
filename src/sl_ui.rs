@@ -2303,13 +2303,16 @@ fn sync_ui(
             models.channel_apps[idx].sync(raw_name, &source, icons_changed, icon_cache);
 
         let hidden = idx > 0 && m.config.hidden_channels[idx];
-        if hidden {
+        let endpoint = levels.and_then(|l| l.wave_endpoints.get(idx)).and_then(Option::as_ref);
+        let (absent, unroutable) = if idx > 0 && levels.is_some() {
+            channel_presence(endpoint.map(|ep| ep.visible), reading.is_some())
+        } else {
+            (false, false)
+        };
+        if hidden && !absent {
             hidden_count += 1;
         }
-        let show_in_win = levels
-            .and_then(|l| l.wave_endpoints.get(idx))
-            .and_then(Option::as_ref)
-            .is_none_or(|ep| ep.visible);
+        let show_in_win = endpoint.is_none_or(|ep| ep.visible);
         let cap_idx =
             strip.external_input.as_deref().map_or(0, |id| models.captures.index(|ep| ep.id == id));
 
@@ -2328,6 +2331,8 @@ fn sync_ui(
             fx_on: builtin_on || vst_on || (idx == 0 && m.config.speech_enabled),
             hero: idx == 0,
             hidden,
+            absent,
+            unroutable,
             show_in_windows: show_in_win,
             capture_index: cap_idx,
             stream_available: dev_settings.is_some() || universal,
@@ -2754,6 +2759,20 @@ fn sync_apps(
     }
 }
 
+/// Returns `(absent, unroutable)` for a built-in playback channel, given the
+/// visibility of its Windows endpoint and whether a capture source feeds it.
+fn channel_presence(endpoint_visible: Option<bool>, has_source: bool) -> (bool, bool) {
+    (endpoint_visible.is_none() && !has_source, endpoint_visible != Some(true))
+}
+
+#[test]
+fn channels_without_a_playback_device_are_not_app_targets() {
+    assert_eq!(channel_presence(None, false), (true, true));
+    assert_eq!(channel_presence(None, true), (false, true));
+    assert_eq!(channel_presence(Some(false), false), (false, true));
+    assert_eq!(channel_presence(Some(true), false), (false, false));
+}
+
 fn app_columns(channels: &VecModel<ChannelRow>, monitor: Image) -> Vec<AppColumnRow> {
     let mut col_rows = Vec::with_capacity(channels.row_count());
     col_rows.push(AppColumnRow {
@@ -2762,7 +2781,7 @@ fn app_columns(channels: &VecModel<ChannelRow>, monitor: Image) -> Vec<AppColumn
         name: SharedString::from("System default"),
         icon: monitor.clone(),
     });
-    for row in channels.iter().skip(1).filter(|row| !row.hidden) {
+    for row in channels.iter().skip(1).filter(|row| !row.hidden && !row.unroutable) {
         col_rows.push(AppColumnRow {
             col_index: row.index,
             route: row.raw_name,
@@ -2778,6 +2797,7 @@ fn routing_columns_keep_original_indices_and_ids_after_hiding_channels() {
     let channels = VecModel::from(vec![
         ChannelRow::default(),
         ChannelRow { index: 1, hidden: true, ..Default::default() },
+        ChannelRow { index: 3, unroutable: true, ..Default::default() },
         ChannelRow {
             index: 2,
             raw_name: "Music".into(),

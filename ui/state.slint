@@ -41,6 +41,10 @@ export struct ChannelRow {
     peak-r: float,
     hero: bool,
     hidden: bool,
+    // No Windows device or capture source backs this built-in channel.
+    absent: bool,
+    // Apps cannot be routed here.
+    unroutable: bool,
     show-in-windows: bool,
     capture-index: int,
     stream-available: bool,

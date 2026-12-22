@@ -208,16 +208,20 @@ export component EffectsPage inherits Rectangle {
                 horizontal-stretch: 1;
                 content-width: max(self.width, ch-row.preferred-width);
                 ch-row := HorizontalLayout {
-                    spacing: 6px;
-                    for ch in MixerState.channels: Chip {
-                        text: ch.name;
-                        icon: ch.icon;
-                        on: Ui.effects-channel == ch.index;
-                        toggles: false;
-                        h: 28px;
-                        clicked => {
-                            Ui.select-effects-channel(ch.index, ch.virtual-id);
-                            EffectsState.select-channel(ch.index, ch.virtual-id);
+                    for ch in MixerState.channels: HorizontalLayout {
+                        if !ch.absent: HorizontalLayout {
+                            padding-right: 6px;
+                            Chip {
+                                text: ch.name;
+                                icon: ch.icon;
+                                on: Ui.effects-channel == ch.index;
+                                toggles: false;
+                                h: 28px;
+                                clicked => {
+                                    Ui.select-effects-channel(ch.index, ch.virtual-id);
+                                    EffectsState.select-channel(ch.index, ch.virtual-id);
+                                }
+                            }
                         }
                     }
                 }
