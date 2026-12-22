@@ -46,8 +46,7 @@ fn publish_title(tag: &str) -> String {
 }
 
 fn publish_run(repo: &str, tag: &str) -> Result<Option<Value>, String> {
-    let runs =
-        api(repo, "actions/workflows/publish.yml/runs?event=pull_request_target&per_page=100")?;
+    let runs = api(repo, "actions/workflows/publish.yml/runs?event=pull_request&per_page=100")?;
     Ok(titled(&runs, &publish_title(tag)).cloned())
 }
 
@@ -93,9 +92,8 @@ pub(super) fn origin() -> Result<String, String> {
 
 pub(super) fn history(repo: &str) -> Result<Vec<String>, String> {
     let releases = api(repo, "releases?per_page=30")?;
-    let runs =
-        api(repo, "actions/workflows/publish.yml/runs?event=pull_request_target&per_page=100")
-            .unwrap_or_default();
+    let runs = api(repo, "actions/workflows/publish.yml/runs?event=pull_request&per_page=100")
+        .unwrap_or_default();
     let mut pages = vec![];
     for release in releases.as_array().ok_or("invalid release history")? {
         let Some(tag) = release["tag_name"].as_str() else {
