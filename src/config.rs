@@ -1273,13 +1273,13 @@ mod tests {
 
         config.stream_deck_enabled = true;
         config.strips[0].builtin_dsp.eq.enabled = true;
-        config.strips[0].builtin_dsp.eq.mid_gain_db = 999.0;
+        config.strips[0].builtin_dsp.eq.bands[1].as_mut().unwrap().gain_db = 999.0;
         config.strips[0].builtin_dsp.compressor.enabled = true;
         config.strips[0].builtin_dsp.compressor.ratio = -5.0;
         config.strips[0].builtin_dsp.noise_gate.enabled = true;
         config.strips[0].builtin_dsp.noise_gate.open_threshold_db = f32::NAN;
         config.upgrade();
-        assert!(config.strips[0].builtin_dsp.eq.mid_gain_db <= 18.0);
+        assert!(config.strips[0].builtin_dsp.eq.bands[1].unwrap().gain_db <= 18.0);
         assert!(config.strips[0].builtin_dsp.compressor.ratio >= 1.0);
         assert!(config.strips[0].builtin_dsp.noise_gate.open_threshold_db.is_finite());
 

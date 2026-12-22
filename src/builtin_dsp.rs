@@ -163,6 +163,36 @@ impl BiquadCoeffs {
         Self::normalize(b0, b1, b2, a0, a1, a2)
     }
 
+    fn notch(sample_rate: f64, freq_hz: f64, q: f64) -> Self {
+        let f0 = freq_hz.clamp(10.0, sample_rate * 0.45);
+        let q = q.clamp(0.1, 18.0);
+        let omega = TAU * f0 / sample_rate;
+        let cos_w = omega.cos();
+        let alpha = omega.sin() / (2.0 * q);
+
+        Self::normalize(1.0, -2.0 * cos_w, 1.0, 1.0 + alpha, -2.0 * cos_w, 1.0 - alpha)
+    }
+
+    fn band(sample_rate: f64, band: EqBand) -> Self {
+        let (freq, q, gain) = (f64::from(band.freq_hz), f64::from(band.q), f64::from(band.gain_db));
+        match band.kind {
+            EqBandKind::LowShelf => Self::low_shelf(sample_rate, freq, q, gain),
+            EqBandKind::Bell => Self::peaking_bell(sample_rate, freq, q, gain),
+            EqBandKind::HighShelf => Self::high_shelf(sample_rate, freq, q, gain),
+            EqBandKind::Notch => Self::notch(sample_rate, freq, q),
+        }
+    }
+
+    fn magnitude(&self, omega: f64) -> f64 {
+        let (sin1, cos1) = omega.sin_cos();
+        let (sin2, cos2) = (2.0 * omega).sin_cos();
+        let numerator =
+            (self.b0 + self.b1 * cos1 + self.b2 * cos2).hypot(self.b1 * sin1 + self.b2 * sin2);
+        let denominator =
+            (1.0 + self.a1 * cos1 + self.a2 * cos2).hypot(self.a1 * sin1 + self.a2 * sin2);
+        numerator / denominator
+    }
+
     #[inline]
     fn max_diff(self, other: Self) -> f64 {
         (self.b0 - other.b0)
@@ -206,6 +236,14 @@ impl StereoBiquad {
             z1: [0.0; 2],
             z2: [0.0; 2],
         }
+    }
+
+    #[inline]
+    fn is_idle(&self) -> bool {
+        !self.smoothing
+            && self.current == BiquadCoeffs::IDENTITY
+            && self.z1 == [0.0; 2]
+            && self.z2 == [0.0; 2]
     }
 
     fn set_target(&mut self, coeffs: BiquadCoeffs) {
@@ -268,98 +306,186 @@ impl EqPreset {
     }
 
     pub fn config(self) -> EqConfig {
+        let voiced =
+            |hpf_freq_hz, low: (f32, f32), mid: (f32, f32, f32), high: (f32, f32)| EqConfig {
+                enabled: true,
+                hpf_enabled: true,
+                hpf_freq_hz,
+                bands: three_bands(low, mid, high),
+            };
         match self {
             Self::Flat => EqConfig { enabled: true, ..EqConfig::default() },
-            Self::BroadcastVoice => EqConfig {
-                enabled: true,
-                hpf_enabled: true,
-                hpf_freq_hz: 80.0,
-                low_freq_hz: 150.0,
-                low_gain_db: 2.5,
-                mid_freq_hz: 450.0,
-                mid_gain_db: -2.0,
-                mid_q: 1.2,
-                high_freq_hz: 6_000.0,
-                high_gain_db: 3.5,
-            },
-            Self::Warmth => EqConfig {
-                enabled: true,
-                hpf_enabled: true,
-                hpf_freq_hz: 60.0,
-                low_freq_hz: 180.0,
-                low_gain_db: 3.5,
-                mid_freq_hz: 350.0,
-                mid_gain_db: 1.0,
-                mid_q: 0.9,
-                high_freq_hz: 8_000.0,
-                high_gain_db: -1.5,
-            },
-            Self::Presence => EqConfig {
-                enabled: true,
-                hpf_enabled: true,
-                hpf_freq_hz: 80.0,
-                low_freq_hz: 120.0,
-                low_gain_db: -1.0,
-                mid_freq_hz: 3_000.0,
-                mid_gain_db: 3.5,
-                mid_q: 1.4,
-                high_freq_hz: 9_000.0,
-                high_gain_db: 2.5,
-            },
-            Self::CrispPodcast => EqConfig {
-                enabled: true,
-                hpf_enabled: true,
-                hpf_freq_hz: 90.0,
-                low_freq_hz: 140.0,
-                low_gain_db: 1.5,
-                mid_freq_hz: 2_800.0,
-                mid_gain_db: 2.0,
-                mid_q: 1.2,
-                high_freq_hz: 8_500.0,
-                high_gain_db: 3.0,
-            },
+            Self::BroadcastVoice => voiced(80.0, (150.0, 2.5), (450.0, -2.0, 1.2), (6_000.0, 3.5)),
+            Self::Warmth => voiced(60.0, (180.0, 3.5), (350.0, 1.0, 0.9), (8_000.0, -1.5)),
+            Self::Presence => voiced(80.0, (120.0, -1.0), (3_000.0, 3.5, 1.4), (9_000.0, 2.5)),
+            Self::CrispPodcast => voiced(90.0, (140.0, 1.5), (2_800.0, 2.0, 1.2), (8_500.0, 3.0)),
         }
     }
+}
+
+pub const MAX_EQ_BANDS: usize = 31;
+pub const EQ_GAIN_LIMIT_DB: f32 = 18.0;
+pub const EQ_FREQ_RANGE_HZ: (f32, f32) = (20.0, 20_000.0);
+pub const EQ_Q_RANGE: (f32, f32) = (0.25, 10.0);
+pub const HPF_FREQ_RANGE_HZ: (f32, f32) = (20.0, 500.0);
+const SHELF_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EqBandKind {
+    LowShelf,
+    #[default]
+    Bell,
+    HighShelf,
+    Notch,
+}
+
+impl EqBandKind {
+    pub const ALL: [Self; 4] = [Self::LowShelf, Self::Bell, Self::HighShelf, Self::Notch];
+
+    pub const fn has_gain(self) -> bool {
+        !matches!(self, Self::Notch)
+    }
+}
+
+fn default_band_freq() -> f32 {
+    1_000.0
+}
+fn default_band_q() -> f32 {
+    1.0
+}
+fn enabled_by_default() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EqBand {
+    #[serde(default)]
+    pub kind: EqBandKind,
+    #[serde(default = "default_band_freq")]
+    pub freq_hz: f32,
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default = "default_band_q")]
+    pub q: f32,
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+}
+
+impl EqBand {
+    pub const fn new(kind: EqBandKind, freq_hz: f32, gain_db: f32, q: f32) -> Self {
+        Self { kind, freq_hz, gain_db, q, enabled: true }
+    }
+
+    fn sanitize(self) -> Self {
+        Self {
+            freq_hz: sanitize_f32(
+                self.freq_hz,
+                default_band_freq(),
+                EQ_FREQ_RANGE_HZ.0,
+                EQ_FREQ_RANGE_HZ.1,
+            ),
+            gain_db: sanitize_f32(self.gain_db, 0.0, -EQ_GAIN_LIMIT_DB, EQ_GAIN_LIMIT_DB),
+            q: sanitize_f32(self.q, default_band_q(), EQ_Q_RANGE.0, EQ_Q_RANGE.1),
+            ..self
+        }
+    }
+}
+
+pub type EqBands = [Option<EqBand>; MAX_EQ_BANDS];
+
+fn three_bands(low: (f32, f32), mid: (f32, f32, f32), high: (f32, f32)) -> EqBands {
+    let mut bands = [None; MAX_EQ_BANDS];
+    bands[0] = Some(EqBand::new(EqBandKind::LowShelf, low.0, low.1, SHELF_Q));
+    bands[1] = Some(EqBand::new(EqBandKind::Bell, mid.0, mid.1, mid.2));
+    bands[2] = Some(EqBand::new(EqBandKind::HighShelf, high.0, high.1, SHELF_Q));
+    bands
 }
 
 fn default_hpf_freq() -> f32 {
     80.0
 }
-fn default_low_freq() -> f32 {
-    120.0
-}
-fn default_mid_freq() -> f32 {
-    1_000.0
-}
-fn default_mid_q() -> f32 {
-    1.0
-}
-fn default_high_freq() -> f32 {
-    8_000.0
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StoredEq", into = "StoredEq")]
 pub struct EqConfig {
-    #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
     pub hpf_enabled: bool,
-    #[serde(default = "default_hpf_freq")]
     pub hpf_freq_hz: f32,
-    #[serde(default = "default_low_freq")]
-    pub low_freq_hz: f32,
+    pub bands: EqBands,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredEq {
     #[serde(default)]
-    pub low_gain_db: f32,
-    #[serde(default = "default_mid_freq")]
-    pub mid_freq_hz: f32,
+    enabled: bool,
     #[serde(default)]
-    pub mid_gain_db: f32,
-    #[serde(default = "default_mid_q")]
-    pub mid_q: f32,
-    #[serde(default = "default_high_freq")]
-    pub high_freq_hz: f32,
+    hpf_enabled: bool,
+    #[serde(default = "default_hpf_freq")]
+    hpf_freq_hz: f32,
     #[serde(default)]
-    pub high_gain_db: f32,
+    bands: Option<Vec<Option<EqBand>>>,
+    #[serde(default, skip_serializing)]
+    low_freq_hz: Option<f32>,
+    #[serde(default, skip_serializing)]
+    low_gain_db: Option<f32>,
+    #[serde(default, skip_serializing)]
+    mid_freq_hz: Option<f32>,
+    #[serde(default, skip_serializing)]
+    mid_gain_db: Option<f32>,
+    #[serde(default, skip_serializing)]
+    mid_q: Option<f32>,
+    #[serde(default, skip_serializing)]
+    high_freq_hz: Option<f32>,
+    #[serde(default, skip_serializing)]
+    high_gain_db: Option<f32>,
+}
+
+impl From<StoredEq> for EqConfig {
+    fn from(stored: StoredEq) -> Self {
+        let bands = match stored.bands {
+            Some(list) => {
+                let mut bands = [None; MAX_EQ_BANDS];
+                for (slot, band) in bands.iter_mut().zip(list) {
+                    *slot = band;
+                }
+                bands
+            }
+            None => three_bands(
+                (stored.low_freq_hz.unwrap_or(120.0), stored.low_gain_db.unwrap_or(0.0)),
+                (
+                    stored.mid_freq_hz.unwrap_or(1_000.0),
+                    stored.mid_gain_db.unwrap_or(0.0),
+                    stored.mid_q.unwrap_or(1.0),
+                ),
+                (stored.high_freq_hz.unwrap_or(8_000.0), stored.high_gain_db.unwrap_or(0.0)),
+            ),
+        };
+        Self {
+            enabled: stored.enabled,
+            hpf_enabled: stored.hpf_enabled,
+            hpf_freq_hz: stored.hpf_freq_hz,
+            bands,
+        }
+    }
+}
+
+impl From<EqConfig> for StoredEq {
+    fn from(config: EqConfig) -> Self {
+        let used = config.bands.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
+        Self {
+            enabled: config.enabled,
+            hpf_enabled: config.hpf_enabled,
+            hpf_freq_hz: config.hpf_freq_hz,
+            bands: Some(config.bands[..used].to_vec()),
+            low_freq_hz: None,
+            low_gain_db: None,
+            mid_freq_hz: None,
+            mid_gain_db: None,
+            mid_q: None,
+            high_freq_hz: None,
+            high_gain_db: None,
+        }
+    }
 }
 
 impl Default for EqConfig {
@@ -368,13 +494,7 @@ impl Default for EqConfig {
             enabled: false,
             hpf_enabled: false,
             hpf_freq_hz: default_hpf_freq(),
-            low_freq_hz: default_low_freq(),
-            low_gain_db: 0.0,
-            mid_freq_hz: default_mid_freq(),
-            mid_gain_db: 0.0,
-            mid_q: default_mid_q(),
-            high_freq_hz: default_high_freq(),
-            high_gain_db: 0.0,
+            bands: three_bands((120.0, 0.0), (1_000.0, 0.0, 1.0), (8_000.0, 0.0)),
         }
     }
 }
@@ -384,41 +504,78 @@ impl EqConfig {
         Self {
             enabled: self.enabled,
             hpf_enabled: self.hpf_enabled,
-            hpf_freq_hz: sanitize_f32(self.hpf_freq_hz, default_hpf_freq(), 20.0, 500.0),
-            low_freq_hz: sanitize_f32(self.low_freq_hz, default_low_freq(), 30.0, 600.0),
-            low_gain_db: sanitize_f32(self.low_gain_db, 0.0, -18.0, 18.0),
-            mid_freq_hz: sanitize_f32(self.mid_freq_hz, default_mid_freq(), 150.0, 10_000.0),
-            mid_gain_db: sanitize_f32(self.mid_gain_db, 0.0, -18.0, 18.0),
-            mid_q: sanitize_f32(self.mid_q, default_mid_q(), 0.25, 10.0),
-            high_freq_hz: sanitize_f32(self.high_freq_hz, default_high_freq(), 1_500.0, 18_000.0),
-            high_gain_db: sanitize_f32(self.high_gain_db, 0.0, -18.0, 18.0),
+            hpf_freq_hz: sanitize_f32(
+                self.hpf_freq_hz,
+                default_hpf_freq(),
+                HPF_FREQ_RANGE_HZ.0,
+                HPF_FREQ_RANGE_HZ.1,
+            ),
+            bands: self.bands.map(|band| band.map(EqBand::sanitize)),
         }
     }
+
+    pub fn add_band(&mut self) -> Option<usize> {
+        let slot = self.bands.iter().position(Option::is_none)?;
+        let mut edges = [EQ_FREQ_RANGE_HZ.1; MAX_EQ_BANDS + 2];
+        edges[0] = EQ_FREQ_RANGE_HZ.0;
+        for (edge, band) in edges[1..].iter_mut().zip(self.bands.iter().flatten()) {
+            *edge = band.freq_hz;
+        }
+        edges.sort_by(f32::total_cmp);
+        let (low, high) = edges
+            .windows(2)
+            .map(|pair| (pair[0], pair[1]))
+            .max_by(|a, b| (a.1 / a.0).total_cmp(&(b.1 / b.0)))?;
+        self.bands[slot] =
+            Some(EqBand::new(EqBandKind::Bell, (low * high).sqrt(), 0.0, default_band_q()));
+        Some(slot)
+    }
+
+    pub fn same_curve(&self, other: &Self) -> bool {
+        let close = |a: f32, b: f32| (a - b).abs() <= 0.005 * a.abs().max(b.abs()).max(1.0);
+        let mine = self.bands.iter().flatten();
+        let theirs = other.bands.iter().flatten();
+        self.hpf_enabled == other.hpf_enabled
+            && (!self.hpf_enabled || close(self.hpf_freq_hz, other.hpf_freq_hz))
+            && mine.clone().count() == theirs.clone().count()
+            && mine.zip(theirs).all(|(a, b)| {
+                a.kind == b.kind
+                    && a.enabled == b.enabled
+                    && close(a.freq_hz, b.freq_hz)
+                    && (!a.kind.has_gain() || (a.gain_db - b.gain_db).abs() < 0.05)
+                    && close(a.q, b.q)
+            })
+    }
+
+    pub fn response_db<const N: usize>(&self, sample_rate: f64, freqs_hz: [f64; N]) -> [f64; N] {
+        let coeffs = BuiltinEq::compute_coeffs(sample_rate, self);
+        freqs_hz.map(|freq| {
+            let omega = TAU * freq.min(sample_rate * 0.5) / sample_rate;
+            let gain: f64 = coeffs.iter().map(|c| c.magnitude(omega)).product();
+            linear_to_db(gain)
+        })
+    }
 }
+
+const EQ_STAGES: usize = MAX_EQ_BANDS + 1;
 
 pub struct BuiltinEq {
     sample_rate: f64,
     smooth_alpha: f64,
     config: EqConfig,
-    hpf: StereoBiquad,
-    low_shelf: StereoBiquad,
-    mid_bell: StereoBiquad,
-    high_shelf: StereoBiquad,
+    stages: [StereoBiquad; EQ_STAGES],
 }
 
 impl BuiltinEq {
     pub fn new(sample_rate: f64, config: EqConfig) -> Self {
         let sample_rate = sanitize_sample_rate(sample_rate);
         let config = config.sanitize();
-        let (hpf, low, mid, high) = Self::compute_coeffs(sample_rate, &config);
+        let stages = Self::compute_coeffs(sample_rate, &config).map(StereoBiquad::new);
         Self {
             sample_rate,
             smooth_alpha: 1.0 - time_constant_coeff(COEFF_SMOOTH_SEC, sample_rate),
             config,
-            hpf: StereoBiquad::new(hpf),
-            low_shelf: StereoBiquad::new(low),
-            mid_bell: StereoBiquad::new(mid),
-            high_shelf: StereoBiquad::new(high),
+            stages,
         }
     }
 
@@ -455,17 +612,11 @@ impl BuiltinEq {
         self.sample_rate = sample_rate;
         self.smooth_alpha = 1.0 - time_constant_coeff(COEFF_SMOOTH_SEC, sample_rate);
         self.update_targets();
-        self.hpf.snap_to_target();
-        self.low_shelf.snap_to_target();
-        self.mid_bell.snap_to_target();
-        self.high_shelf.snap_to_target();
+        self.stages.iter_mut().for_each(StereoBiquad::snap_to_target);
     }
 
     pub fn reset(&mut self) {
-        self.hpf.reset();
-        self.low_shelf.reset();
-        self.mid_bell.reset();
-        self.high_shelf.reset();
+        self.stages.iter_mut().for_each(StereoBiquad::reset);
     }
 
     #[inline]
@@ -474,11 +625,12 @@ impl BuiltinEq {
             return (sanitize_sample(left) as f32, sanitize_sample(right) as f32);
         }
         let alpha = self.smooth_alpha;
-        let (l, r) = (sanitize_sample(left), sanitize_sample(right));
-        let (l, r) = self.hpf.process_frame(l, r, alpha);
-        let (l, r) = self.low_shelf.process_frame(l, r, alpha);
-        let (l, r) = self.mid_bell.process_frame(l, r, alpha);
-        let (l, r) = self.high_shelf.process_frame(l, r, alpha);
+        let (mut l, mut r) = (sanitize_sample(left), sanitize_sample(right));
+        for stage in &mut self.stages {
+            if !stage.is_idle() {
+                (l, r) = stage.process_frame(l, r, alpha);
+            }
+        }
         (l as f32, r as f32)
     }
 
@@ -495,41 +647,23 @@ impl BuiltinEq {
     }
 
     fn update_targets(&mut self) {
-        let (hpf, low, mid, high) = Self::compute_coeffs(self.sample_rate, &self.config);
-        self.hpf.set_target(hpf);
-        self.low_shelf.set_target(low);
-        self.mid_bell.set_target(mid);
-        self.high_shelf.set_target(high);
+        let coeffs = Self::compute_coeffs(self.sample_rate, &self.config);
+        for (stage, coeffs) in self.stages.iter_mut().zip(coeffs) {
+            stage.set_target(coeffs);
+        }
     }
 
-    fn compute_coeffs(
-        sample_rate: f64,
-        config: &EqConfig,
-    ) -> (BiquadCoeffs, BiquadCoeffs, BiquadCoeffs, BiquadCoeffs) {
-        let hpf = if config.hpf_enabled {
-            BiquadCoeffs::high_pass(sample_rate, f64::from(config.hpf_freq_hz), FRAC_1_SQRT_2)
-        } else {
-            BiquadCoeffs::IDENTITY
-        };
-        let low = BiquadCoeffs::low_shelf(
-            sample_rate,
-            f64::from(config.low_freq_hz),
-            FRAC_1_SQRT_2,
-            f64::from(config.low_gain_db),
-        );
-        let mid = BiquadCoeffs::peaking_bell(
-            sample_rate,
-            f64::from(config.mid_freq_hz),
-            f64::from(config.mid_q),
-            f64::from(config.mid_gain_db),
-        );
-        let high = BiquadCoeffs::high_shelf(
-            sample_rate,
-            f64::from(config.high_freq_hz),
-            FRAC_1_SQRT_2,
-            f64::from(config.high_gain_db),
-        );
-        (hpf, low, mid, high)
+    fn compute_coeffs(sample_rate: f64, config: &EqConfig) -> [BiquadCoeffs; EQ_STAGES] {
+        std::array::from_fn(|stage| match stage.checked_sub(1) {
+            None if config.hpf_enabled => {
+                BiquadCoeffs::high_pass(sample_rate, f64::from(config.hpf_freq_hz), FRAC_1_SQRT_2)
+            }
+            None => BiquadCoeffs::IDENTITY,
+            Some(slot) => match config.bands[slot] {
+                Some(band) if band.enabled => BiquadCoeffs::band(sample_rate, band),
+                _ => BiquadCoeffs::IDENTITY,
+            },
+        })
     }
 }
 
@@ -1219,6 +1353,12 @@ mod tests {
         linear_to_db(peak)
     }
 
+    fn one_band(band: EqBand) -> EqConfig {
+        let mut bands = [None; MAX_EQ_BANDS];
+        bands[0] = Some(band);
+        EqConfig { enabled: true, bands, ..EqConfig::default() }
+    }
+
     #[test]
     fn eq_frequency_response_boost_cut_and_hpf_at_48k_and_96k() {
         for sample_rate in [48_000.0, 96_000.0] {
@@ -1240,18 +1380,75 @@ mod tests {
             assert!(gain < -20.0, "HPF @ {sample_rate}: 30 Hz gain was {gain} dB");
             check(high_pass, &[(120.0, -3.01, 0.25), (1_000.0, 0.0, 0.2)]);
             check(
-                EqConfig { low_freq_hz: 200.0, low_gain_db: 6.0, ..flat },
+                one_band(EqBand::new(EqBandKind::LowShelf, 200.0, 6.0, SHELF_Q)),
                 &[(40.0, 6.0, 0.4), (4_000.0, 0.0, 0.2)],
             );
             check(
-                EqConfig { mid_freq_hz: 1_000.0, mid_gain_db: -6.0, mid_q: 1.5, ..flat },
+                one_band(EqBand::new(EqBandKind::Bell, 1_000.0, -6.0, 1.5)),
                 &[(1_000.0, -6.0, 0.25), (80.0, 0.0, 0.25)],
             );
             check(
-                EqConfig { high_freq_hz: 6_000.0, high_gain_db: 6.0, ..flat },
+                one_band(EqBand::new(EqBandKind::HighShelf, 6_000.0, 6.0, SHELF_Q)),
                 &[(14_000.0, 6.0, 0.8), (200.0, 0.0, 0.2)],
             );
         }
+    }
+
+    #[test]
+    fn notch_and_response_curve_match_the_processed_audio() {
+        let config = one_band(EqBand::new(EqBandKind::Notch, 1_000.0, 0.0, 2.0));
+        let freqs = [100.0, 900.0, 3_100.0];
+        let predicted = config.response_db(48_000.0, freqs);
+        let mut eq = BuiltinEq::new(48_000.0, config.clone());
+        for (hz, expected) in freqs.into_iter().zip(predicted) {
+            let measured = measure_eq_gain_db(&mut eq, 48_000.0, hz);
+            assert!((measured - expected).abs() < 0.2, "{hz} Hz: {measured} != {expected}");
+            eq.reset();
+        }
+        assert!(config.response_db(48_000.0, [1_000.0])[0] < -40.0);
+    }
+
+    #[test]
+    fn three_band_settings_migrate_and_band_slots_survive_a_round_trip() {
+        let old = r#"{"enabled":true,"hpf_enabled":true,"hpf_freq_hz":80.0,
+            "low_freq_hz":150.0,"low_gain_db":2.5,"mid_freq_hz":450.0,"mid_gain_db":-2.0,
+            "mid_q":1.2,"high_freq_hz":6000.0,"high_gain_db":3.5}"#;
+        let migrated: EqConfig = serde_json::from_str(old).unwrap();
+        assert_eq!(migrated, EqPreset::BroadcastVoice.config());
+
+        let mut edited = migrated;
+        edited.bands[1] = None;
+        assert_eq!(edited.add_band(), Some(1));
+        edited.bands[0] = None;
+        let json = serde_json::to_string(&edited).unwrap();
+        assert!(!json.contains("low_gain_db"));
+        assert_eq!(serde_json::from_str::<EqConfig>(&json).unwrap(), edited);
+
+        edited.bands = [None; MAX_EQ_BANDS];
+        let json = serde_json::to_string(&edited).unwrap();
+        assert_eq!(serde_json::from_str::<EqConfig>(&json).unwrap(), edited);
+    }
+
+    #[test]
+    fn bands_stop_at_the_limit_and_new_ones_fill_the_widest_gap() {
+        let mut config = EqConfig::default();
+        let slot = config.add_band().unwrap();
+        let freq = config.bands[slot].unwrap().freq_hz;
+        assert!((120.0..1_000.0).contains(&freq) || (20.0..120.0).contains(&freq), "{freq}");
+        while config.add_band().is_some() {}
+        assert_eq!(config.bands.iter().flatten().count(), MAX_EQ_BANDS);
+    }
+
+    #[test]
+    fn removing_a_band_returns_the_signal_to_flat() {
+        let boosted = one_band(EqBand::new(EqBandKind::Bell, 1_000.0, 12.0, 1.0));
+        let mut eq = BuiltinEq::new(48_000.0, boosted.clone());
+        eq.set_config(EqConfig { bands: [None; MAX_EQ_BANDS], ..boosted });
+        for _ in 0..48_000 {
+            eq.process_frame(0.25, 0.25);
+        }
+        assert_eq!(eq.process_frame(0.25, -0.25), (0.25, -0.25));
+        assert!(eq.stages.iter().all(StereoBiquad::is_idle));
     }
 
     #[test]
@@ -1528,16 +1725,8 @@ mod tests {
                 range_db: 20.0,
             },
             eq: EqConfig {
-                enabled: true,
-                hpf_enabled: true,
                 hpf_freq_hz: f32::NAN,
-                low_freq_hz: -10.0,
-                low_gain_db: 999.0,
-                mid_freq_hz: 1_000_000.0,
-                mid_gain_db: -999.0,
-                mid_q: 0.0,
-                high_freq_hz: f32::NEG_INFINITY,
-                high_gain_db: f32::NAN,
+                ..one_band(EqBand::new(EqBandKind::Bell, -10.0, 999.0, 0.0))
             },
             compressor: CompressorConfig {
                 enabled: true,
@@ -1552,8 +1741,8 @@ mod tests {
         };
         let sanitized = broken.sanitize();
         assert!(sanitized.eq.hpf_freq_hz.is_finite());
-        assert_eq!(sanitized.eq.low_gain_db, 18.0);
-        assert_eq!(sanitized.eq.mid_gain_db, -18.0);
+        let band = sanitized.eq.bands[0].unwrap();
+        assert_eq!((band.freq_hz, band.gain_db, band.q), (20.0, 18.0, 0.25));
         assert_eq!(sanitized.compressor.ratio, 1.0);
         assert_eq!(sanitized.noise_gate.range_db, 0.0);
     }

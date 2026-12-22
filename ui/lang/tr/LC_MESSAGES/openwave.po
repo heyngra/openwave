@@ -380,22 +380,6 @@ msgid "Export rack"
 msgstr "Zinciri dışa aktar"
 
 msgctxt "OpenWave"
-msgid "High-pass 80 Hz"
-msgstr "Yüksek geçiren 80 Hz"
-
-msgctxt "OpenWave"
-msgid "Low"
-msgstr "Bas"
-
-msgctxt "OpenWave"
-msgid "Mid"
-msgstr "Orta"
-
-msgctxt "OpenWave"
-msgid "High"
-msgstr "Tiz"
-
-msgctxt "OpenWave"
 msgid "Noise Gate"
 msgstr "Gürültü kapısı"
 
@@ -500,14 +484,6 @@ msgid "Presence"
 msgstr "Belirginlik"
 
 msgctxt "OpenWave"
-msgid "3-Band"
-msgstr "3 bant"
-
-msgctxt "OpenWave"
-msgid "3-Band EQ"
-msgstr "3 bantlı EQ"
-
-msgctxt "OpenWave"
 msgid "VST2 folder"
 msgstr "VST2 klasörü"
 
@@ -606,3 +582,51 @@ msgstr "Beta"
 msgctxt "OpenWave"
 msgid "Not connected"
 msgstr "Bağlı değil"
+
+msgctxt "OpenWave"
+msgid "Bands: {}"
+msgstr "Bantlar: {}"
+
+msgctxt "OpenWave"
+msgid "Equalizer"
+msgstr "Ekolayzer"
+
+msgctxt "OpenWave"
+msgid "High-pass {}"
+msgstr "Yüksek geçiren {}"
+
+msgctxt "OpenWave"
+msgid "Low shelf"
+msgstr "Alt raf"
+
+msgctxt "OpenWave"
+msgid "Bell"
+msgstr "Çan"
+
+msgctxt "OpenWave"
+msgid "High shelf"
+msgstr "Üst raf"
+
+msgctxt "OpenWave"
+msgid "Notch"
+msgstr "Çentik"
+
+msgctxt "OpenWave"
+msgid "High-pass"
+msgstr "Yüksek geçiren"
+
+msgctxt "OpenWave"
+msgid "Add band"
+msgstr "Bant ekle"
+
+msgctxt "OpenWave"
+msgid "Frequency"
+msgstr "Frekans"
+
+msgctxt "OpenWave"
+msgid "Gain"
+msgstr "Kazanç"
+
+msgctxt "OpenWave"
+msgid "Cutoff"
+msgstr "Kesim frekansı"

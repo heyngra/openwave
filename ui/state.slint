@@ -5,9 +5,23 @@ export enum Page { mixer, microphone, effects, apps, settings, welcome }
 export enum EffectModule { gate, equalizer, compressor, voice, vst }
 export enum EffectBus { monitor, stream, microphone-fx }
 export enum EffectParam {
-    low-gain, mid-gain, high-gain,
     gate-threshold, gate-attack, gate-hold, gate-release,
     compressor-threshold, compressor-ratio, compressor-makeup,
+}
+
+export enum EqParam { frequency, gain, q }
+
+export struct EqBandRow {
+    used: bool,
+    enabled: bool,
+    kind: int,
+    x: float,
+    y: float,
+    gain: float,
+    q: float,
+    freq-label: string,
+    gain-label: string,
+    q-label: string,
 }
 
 export struct AppIconItem {
@@ -284,12 +298,24 @@ export global EffectsState {
     in-out property <bool> eq-on: false;
     in-out property <int> eq-preset: 0;
     in-out property <bool> hpf-on: false;
-    in-out property <float> low-gain: 0.5;
-    in-out property <float> mid-gain: 0.5;
-    in-out property <float> high-gain: 0.5;
-    in-out property <string> low-label: "0.0 dB";
-    in-out property <string> mid-label: "0.0 dB";
-    in-out property <string> high-label: "0.0 dB";
+    in property <float> hpf-x;
+    in property <float> hpf-y;
+    in property <float> hpf-position;
+    in property <string> hpf-label: "80 Hz";
+    in property <[EqBandRow]> eq-bands;
+    in property <string> eq-curve;
+    in property <int> eq-band-count;
+    in property <bool> eq-full;
+    in-out property <int> eq-band: 0;
+    in-out property <int> eq-focus: -2;
+    callback eq-drag(int, float, float);
+    callback eq-nudge(int, int, int, int, bool);
+    callback eq-set-param(int, EqParam, float);
+    callback eq-set-kind(int, int);
+    callback eq-set-enabled(int, bool);
+    callback eq-reset-gain(int);
+    callback eq-add();
+    callback eq-remove(int);
 
     in-out property <bool> comp-on: false;
     in-out property <float> comp-thresh: 0.5;

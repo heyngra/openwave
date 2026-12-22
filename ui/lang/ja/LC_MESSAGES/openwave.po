@@ -380,22 +380,6 @@ msgid "Export rack"
 msgstr "ラックを書き出す"
 
 msgctxt "OpenWave"
-msgid "High-pass 80 Hz"
-msgstr "ハイパス 80 Hz"
-
-msgctxt "OpenWave"
-msgid "Low"
-msgstr "低域"
-
-msgctxt "OpenWave"
-msgid "Mid"
-msgstr "中域"
-
-msgctxt "OpenWave"
-msgid "High"
-msgstr "高域"
-
-msgctxt "OpenWave"
 msgid "Noise Gate"
 msgstr "ノイズゲート"
 
@@ -500,14 +484,6 @@ msgid "Presence"
 msgstr "存在感"
 
 msgctxt "OpenWave"
-msgid "3-Band"
-msgstr "3 バンド"
-
-msgctxt "OpenWave"
-msgid "3-Band EQ"
-msgstr "3 バンド EQ"
-
-msgctxt "OpenWave"
 msgid "VST2 folder"
 msgstr "VST2 フォルダー"
 
@@ -606,3 +582,51 @@ msgstr "ベータ版"
 msgctxt "OpenWave"
 msgid "Not connected"
 msgstr "未接続"
+
+msgctxt "OpenWave"
+msgid "Bands: {}"
+msgstr "バンド: {}"
+
+msgctxt "OpenWave"
+msgid "Equalizer"
+msgstr "イコライザー"
+
+msgctxt "OpenWave"
+msgid "High-pass {}"
+msgstr "ハイパス {}"
+
+msgctxt "OpenWave"
+msgid "Low shelf"
+msgstr "ローシェルフ"
+
+msgctxt "OpenWave"
+msgid "Bell"
+msgstr "ベル"
+
+msgctxt "OpenWave"
+msgid "High shelf"
+msgstr "ハイシェルフ"
+
+msgctxt "OpenWave"
+msgid "Notch"
+msgstr "ノッチ"
+
+msgctxt "OpenWave"
+msgid "High-pass"
+msgstr "ハイパス"
+
+msgctxt "OpenWave"
+msgid "Add band"
+msgstr "バンドを追加"
+
+msgctxt "OpenWave"
+msgid "Frequency"
+msgstr "周波数"
+
+msgctxt "OpenWave"
+msgid "Gain"
+msgstr "ゲイン"
+
+msgctxt "OpenWave"
+msgid "Cutoff"
+msgstr "カットオフ"

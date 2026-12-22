@@ -380,22 +380,6 @@ msgid "Export rack"
 msgstr "Exporter la chaîne"
 
 msgctxt "OpenWave"
-msgid "High-pass 80 Hz"
-msgstr "Passe-haut 80 Hz"
-
-msgctxt "OpenWave"
-msgid "Low"
-msgstr "Graves"
-
-msgctxt "OpenWave"
-msgid "Mid"
-msgstr "Médiums"
-
-msgctxt "OpenWave"
-msgid "High"
-msgstr "Aigus"
-
-msgctxt "OpenWave"
 msgid "Noise Gate"
 msgstr "Porte de bruit"
 
@@ -500,14 +484,6 @@ msgid "Presence"
 msgstr "Présence"
 
 msgctxt "OpenWave"
-msgid "3-Band"
-msgstr "3 bandes"
-
-msgctxt "OpenWave"
-msgid "3-Band EQ"
-msgstr "EQ 3 bandes"
-
-msgctxt "OpenWave"
 msgid "VST2 folder"
 msgstr "Dossier VST2"
 
@@ -606,3 +582,51 @@ msgstr "Bêta"
 msgctxt "OpenWave"
 msgid "Not connected"
 msgstr "Non connecté"
+
+msgctxt "OpenWave"
+msgid "Bands: {}"
+msgstr "Bandes : {}"
+
+msgctxt "OpenWave"
+msgid "Equalizer"
+msgstr "Égaliseur"
+
+msgctxt "OpenWave"
+msgid "High-pass {}"
+msgstr "Passe-haut {}"
+
+msgctxt "OpenWave"
+msgid "Low shelf"
+msgstr "Plateau grave"
+
+msgctxt "OpenWave"
+msgid "Bell"
+msgstr "Cloche"
+
+msgctxt "OpenWave"
+msgid "High shelf"
+msgstr "Plateau aigu"
+
+msgctxt "OpenWave"
+msgid "Notch"
+msgstr "Réjecteur"
+
+msgctxt "OpenWave"
+msgid "High-pass"
+msgstr "Passe-haut"
+
+msgctxt "OpenWave"
+msgid "Add band"
+msgstr "Ajouter une bande"
+
+msgctxt "OpenWave"
+msgid "Frequency"
+msgstr "Fréquence"
+
+msgctxt "OpenWave"
+msgid "Gain"
+msgstr "Gain"
+
+msgctxt "OpenWave"
+msgid "Cutoff"
+msgstr "Coupure"

@@ -380,22 +380,6 @@ msgid "Export rack"
 msgstr "체인 내보내기"
 
 msgctxt "OpenWave"
-msgid "High-pass 80 Hz"
-msgstr "고역 통과 80 Hz"
-
-msgctxt "OpenWave"
-msgid "Low"
-msgstr "저음"
-
-msgctxt "OpenWave"
-msgid "Mid"
-msgstr "중음"
-
-msgctxt "OpenWave"
-msgid "High"
-msgstr "고음"
-
-msgctxt "OpenWave"
 msgid "Noise Gate"
 msgstr "노이즈 게이트"
 
@@ -500,14 +484,6 @@ msgid "Presence"
 msgstr "존재감"
 
 msgctxt "OpenWave"
-msgid "3-Band"
-msgstr "3밴드"
-
-msgctxt "OpenWave"
-msgid "3-Band EQ"
-msgstr "3밴드 EQ"
-
-msgctxt "OpenWave"
 msgid "VST2 folder"
 msgstr "VST2 폴더"
 
@@ -606,3 +582,51 @@ msgstr "베타"
 msgctxt "OpenWave"
 msgid "Not connected"
 msgstr "연결되지 않음"
+
+msgctxt "OpenWave"
+msgid "Bands: {}"
+msgstr "밴드: {}"
+
+msgctxt "OpenWave"
+msgid "Equalizer"
+msgstr "이퀄라이저"
+
+msgctxt "OpenWave"
+msgid "High-pass {}"
+msgstr "하이패스 {}"
+
+msgctxt "OpenWave"
+msgid "Low shelf"
+msgstr "로우 셸프"
+
+msgctxt "OpenWave"
+msgid "Bell"
+msgstr "벨"
+
+msgctxt "OpenWave"
+msgid "High shelf"
+msgstr "하이 셸프"
+
+msgctxt "OpenWave"
+msgid "Notch"
+msgstr "노치"
+
+msgctxt "OpenWave"
+msgid "High-pass"
+msgstr "하이패스"
+
+msgctxt "OpenWave"
+msgid "Add band"
+msgstr "밴드 추가"
+
+msgctxt "OpenWave"
+msgid "Frequency"
+msgstr "주파수"
+
+msgctxt "OpenWave"
+msgid "Gain"
+msgstr "게인"
+
+msgctxt "OpenWave"
+msgid "Cutoff"
+msgstr "차단 주파수"

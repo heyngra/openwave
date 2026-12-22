@@ -380,22 +380,6 @@ msgid "Export rack"
 msgstr "Exportovat řetězec"
 
 msgctxt "OpenWave"
-msgid "High-pass 80 Hz"
-msgstr "Horní propust 80 Hz"
-
-msgctxt "OpenWave"
-msgid "Low"
-msgstr "Basy"
-
-msgctxt "OpenWave"
-msgid "Mid"
-msgstr "Středy"
-
-msgctxt "OpenWave"
-msgid "High"
-msgstr "Výšky"
-
-msgctxt "OpenWave"
 msgid "Noise Gate"
 msgstr "Šumová brána"
 
@@ -500,14 +484,6 @@ msgid "Presence"
 msgstr "Prezence"
 
 msgctxt "OpenWave"
-msgid "3-Band"
-msgstr "3 pásma"
-
-msgctxt "OpenWave"
-msgid "3-Band EQ"
-msgstr "3pásmový EQ"
-
-msgctxt "OpenWave"
 msgid "VST2 folder"
 msgstr "Složka VST2"
 
@@ -606,3 +582,51 @@ msgstr "Beta"
 msgctxt "OpenWave"
 msgid "Not connected"
 msgstr "Nepřipojeno"
+
+msgctxt "OpenWave"
+msgid "Bands: {}"
+msgstr "Pásma: {}"
+
+msgctxt "OpenWave"
+msgid "Equalizer"
+msgstr "Ekvalizér"
+
+msgctxt "OpenWave"
+msgid "High-pass {}"
+msgstr "Horní propust {}"
+
+msgctxt "OpenWave"
+msgid "Low shelf"
+msgstr "Dolní shelf"
+
+msgctxt "OpenWave"
+msgid "Bell"
+msgstr "Zvon"
+
+msgctxt "OpenWave"
+msgid "High shelf"
+msgstr "Horní shelf"
+
+msgctxt "OpenWave"
+msgid "Notch"
+msgstr "Notch"
+
+msgctxt "OpenWave"
+msgid "High-pass"
+msgstr "Horní propust"
+
+msgctxt "OpenWave"
+msgid "Add band"
+msgstr "Přidat pásmo"
+
+msgctxt "OpenWave"
+msgid "Frequency"
+msgstr "Frekvence"
+
+msgctxt "OpenWave"
+msgid "Gain"
+msgstr "Zisk"
+
+msgctxt "OpenWave"
+msgid "Cutoff"
+msgstr "Mezní frekvence"
