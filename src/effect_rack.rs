@@ -1,5 +1,7 @@
 use crate::driver_mix::Bus;
-use crate::plugins::{EffectInfo, EffectWorker, LiveEffect, MAX_EFFECTS, RackCommand, SavedEffect};
+use crate::plugins::{
+    EffectInfo, EffectWorker, LiveEffect, MAX_EFFECTS, ParkedEffect, RackCommand, SavedEffect,
+};
 
 const MIXES: usize = Bus::ALL.len();
 type Instances<T> = [Option<T>; MIXES];
@@ -102,12 +104,26 @@ fn tap<'a>(
 #[derive(Default)]
 pub struct Rack {
     effects: Vec<Instances<EffectWorker>>,
+    /// Stands in for each effect that has no worker yet.
+    parked: Vec<Option<ParkedEffect>>,
     speech: bool,
 }
 
 impl Rack {
     pub fn info(&self) -> Vec<EffectInfo> {
-        self.effects.iter().filter_map(|row| row[0].as_ref().map(|w| w.info.clone())).collect()
+        (0..self.effects.len()).filter_map(|index| self.info_at(index).cloned()).collect()
+    }
+
+    fn info_at(&self, index: usize) -> Option<&EffectInfo> {
+        let parked = || self.parked[index].as_ref().map(|parked| &parked.info);
+        self.effects[index][0].as_ref().map(|worker| &worker.info).or_else(parked)
+    }
+
+    fn info_mut(&mut self, index: usize) -> &mut EffectInfo {
+        match &mut self.effects[index][0] {
+            Some(worker) => &mut worker.info,
+            None => &mut self.parked[index].as_mut().unwrap().info,
+        }
     }
 
     pub fn update_state(
@@ -141,9 +157,8 @@ impl Rack {
         frames: u32,
     ) -> Result<Option<PendingRack>, String> {
         let find = |id| {
-            self.effects
-                .iter()
-                .position(|row| row[0].as_ref().is_some_and(|w| w.info.id == id))
+            (0..self.effects.len())
+                .position(|index| self.info_at(index).is_some_and(|info| info.id == id))
                 .ok_or("That effect is no longer loaded")
         };
         let effects = match command {
@@ -174,7 +189,7 @@ impl Rack {
             }
             RackCommand::SetEnabled(id, enabled) => {
                 let index = find(id)?;
-                let info = &mut self.effects[index][0].as_mut().unwrap().info;
+                let info = self.info_mut(index);
                 if info.enabled == enabled || !info.mixes.contains(&true) {
                     info.enabled = enabled;
                     return Ok(None);
@@ -185,7 +200,7 @@ impl Rack {
             }
             RackCommand::SetMix(id, bus, enabled) => {
                 let index = find(id)?;
-                let info = &mut self.effects[index][0].as_mut().unwrap().info;
+                let info = self.info_mut(index);
                 let mix = bus as usize;
                 if !info.enabled || info.mixes[mix] == enabled {
                     info.mixes[mix] = enabled;
@@ -197,16 +212,25 @@ impl Rack {
             }
             RackCommand::Rename(id, name) => {
                 let index = find(id)?;
-                self.effects[index][0].as_mut().unwrap().rename(&name);
+                match &mut self.effects[index][0] {
+                    Some(worker) => worker.rename(&name),
+                    None => self.parked[index].as_mut().unwrap().rename(&name),
+                }
                 return Ok(None);
             }
             RackCommand::Copy(id, reply) => {
                 let index = find(id)?;
-                let _ = reply.send(self.effects[index][0].as_ref().unwrap().copy_effect());
+                let _ = reply.send(match &self.effects[index][0] {
+                    Some(worker) => worker.copy_effect(),
+                    None => Ok(self.parked[index].as_ref().unwrap().info.copy()),
+                });
                 return Ok(None);
             }
             RackCommand::Preset(id, path, save) => {
-                let row = self.effects[find(id)?].each_ref().map(Option::as_ref);
+                let index = find(id)?;
+                let woken = self.wake(index, rate, frames)?;
+                let rack = woken.as_ref().map_or(&*self, |pending| &pending.rack);
+                let row = rack.effects[index].each_ref().map(Option::as_ref);
                 let worker = row[0].unwrap();
                 let class = worker.info.class_id.ok_or("Presets require a VST3 effect")?;
                 if save {
@@ -214,7 +238,7 @@ impl Rack {
                 } else {
                     worker.apply_preset(row, crate::preset::vst3::read(&path, class)?)?;
                 }
-                return Ok(None);
+                return Ok(woken);
             }
             RackCommand::Move(id, offset) => {
                 let index = find(id)?;
@@ -233,13 +257,28 @@ impl Rack {
             RackCommand::Clear => Vec::new(),
             RackCommand::Edit(id, auto_scale) => {
                 let index = find(id)?;
-                if let Some(primary) = self.effects[index][0].as_ref() {
+                let woken = self.wake(index, rate, frames)?;
+                let rack = woken.as_ref().map_or(&*self, |pending| &pending.rack);
+                if let Some(primary) = rack.effects[index][0].as_ref() {
                     primary.edit(auto_scale)?;
                 }
-                return Ok(None);
+                return Ok(woken);
             }
             RackCommand::Export(path, active) => {
-                let workers = self.effects.iter().filter_map(|row| row[0].as_ref());
+                // Parked effects only need a worker long enough to read their state.
+                let opened = self
+                    .parked
+                    .iter()
+                    .flatten()
+                    .map(|parked| {
+                        LiveEffect::open(parked.info.saved(), rate, frames).map_err(|error| {
+                            format!("{} could not be exported. {error}", parked.info.name)
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut opened = opened.iter().map(|(_, worker)| worker);
+                let workers =
+                    self.effects.iter().filter_map(|row| row[0].as_ref().or_else(|| opened.next()));
                 let preset = EffectWorker::snapshots(workers)
                     .map(|(worker, state)| {
                         state.and_then(|bytes| worker.export_wave_link(&bytes, active)).map_err(
@@ -259,9 +298,22 @@ impl Rack {
             .iter()
             .enumerate()
             .filter_map(|(index, row)| {
-                row[0].as_ref().map(|w| PendingEffect::new(w.info.saved(), Some(index)))
+                let previous = row[0].is_some().then_some(index);
+                let mut effect = PendingEffect::new(self.info_at(index)?.saved(), previous);
+                effect.parked = self.parked[index].clone();
+                Some(effect)
             })
             .collect()
+    }
+
+    /// Starts the worker of a parked effect without enabling it.
+    fn wake(&self, index: usize, rate: u32, frames: u32) -> Result<Option<PendingRack>, String> {
+        if self.effects[index][0].is_some() {
+            return Ok(None);
+        }
+        let mut effects = self.pending_effects();
+        effects[index].wake = true;
+        self.build(effects, self.speech, rate, frames).map(Some)
     }
 
     pub fn prepare_speech(
@@ -289,11 +341,16 @@ impl Rack {
         let plan = Plan::new(&effects, speech);
         let new = effects.iter_mut().filter(|row| row.previous.is_none());
         load_pairs(new, Ok, |row| {
-            row.new[0] =
-                Some(LiveEffect::open(row.saved.clone(), rate, frames).map_err(|error| {
-                    format!("{} could not load. {error}", row.saved.file_label())
-                })?);
-            Ok(())
+            let result = if row.wake || (row.saved.enabled && row.saved.mixes.contains(&true)) {
+                row.parked = None;
+                LiveEffect::open(row.saved.clone(), rate, frames)
+                    .map(|plugin| row.new[0] = Some(plugin))
+            } else if row.parked.is_none() {
+                ParkedEffect::open(row.saved.clone()).map(|parked| row.parked = Some(parked))
+            } else {
+                Ok(())
+            };
+            result.map_err(|error| format!("{} could not load. {error}", row.saved.file_label()))
         })?;
         let replicas = effects.iter_mut().enumerate().filter_map(|(index, row)| {
             let count = plan.chain.iter().filter(|(node, _)| node.effect == index).count().max(1);
@@ -336,7 +393,11 @@ impl Rack {
             },
         )?;
         let mut audio = RackAudio { plan, effects: Vec::with_capacity(effects.len()) };
-        let mut rack = Rack { speech, effects: Vec::with_capacity(effects.len()) };
+        let mut rack = Rack {
+            speech,
+            effects: Vec::with_capacity(effects.len()),
+            parked: effects.iter_mut().map(|row| row.parked.take()).collect(),
+        };
         for row in &mut effects {
             let mut workers = [const { None }; MIXES];
             audio.effects.push(std::array::from_fn(|i| {
@@ -384,13 +445,22 @@ pub struct PendingRack {
 struct PendingEffect {
     saved: SavedEffect,
     previous: Option<usize>,
+    parked: Option<ParkedEffect>,
+    wake: bool,
     new: Instances<Plugin>,
     reuse: usize,
 }
 
 impl PendingEffect {
     fn new(saved: SavedEffect, previous: Option<usize>) -> Self {
-        Self { saved, previous, new: [const { None }; MIXES], reuse: 0 }
+        Self {
+            saved,
+            previous,
+            parked: None,
+            wake: false,
+            new: [const { None }; MIXES],
+            reuse: 0,
+        }
     }
 }
 
@@ -410,10 +480,12 @@ impl PendingRack {
 
     pub fn finish(mut self, rack: &mut Rack) {
         Self::transfer(&self.effects, &mut rack.effects, &mut self.rack.effects);
-        for (row, workers) in self.effects.iter().zip(&mut self.rack.effects) {
-            for worker in workers.iter_mut().flatten() {
-                worker.info.enabled = row.saved.enabled;
-                worker.info.mixes = row.saved.mixes;
+        let slots = self.rack.effects.iter_mut().zip(&mut self.rack.parked);
+        for (row, (workers, parked)) in self.effects.iter().zip(slots) {
+            let workers = workers.iter_mut().flatten().map(|worker| &mut worker.info);
+            for info in workers.chain(parked.as_mut().map(|parked| &mut parked.info)) {
+                info.enabled = row.saved.enabled;
+                info.mixes = row.saved.mixes;
             }
         }
         std::mem::swap(rack, &mut self.rack);
@@ -476,6 +548,75 @@ pub(crate) mod tests {
             assert!(row[2].is_none());
             assert_eq!(row[1].as_ref().unwrap().snapshot_state()?, bytes);
         }
+        Ok(())
+    }
+
+    pub fn check_parked_effects(path: &std::path::Path, state: &[u8]) -> Result<(), String> {
+        let effect =
+            |mixes| SavedEffect::from_legacy(path.to_owned(), Some(state), "test".into(), mixes);
+        let mut rack = Rack::default();
+        let mut audio = RackAudio::default();
+        let mut run = |rack: &mut Rack, command| -> Result<bool, String> {
+            let Some(mut pending) = rack.prepare(command, 48_000, 128)? else {
+                return Ok(false);
+            };
+            pending.install_audio(&mut audio);
+            pending.finish(rack);
+            assert_eq!(audio.effects.len(), rack.effects.len());
+            for (row, workers) in audio.effects.iter().zip(&rack.effects) {
+                assert!(row.iter().map(Option::is_some).eq(workers.iter().map(Option::is_some)));
+            }
+            Ok(audio.is_active())
+        };
+        let loaded = |rack: &Rack| {
+            rack.effects.iter().map(|row| row.iter().flatten().count()).collect::<Vec<_>>()
+        };
+        let pair = vec![effect([false; MIXES]), effect([true; MIXES])];
+        assert!(run(&mut rack, RackCommand::Import(pair, true))?);
+        assert_eq!(loaded(&rack), [0, 1]);
+        let [parked, live] = rack.info().try_into().ok().unwrap();
+        assert!(!parked.enabled && live.enabled);
+        assert_eq!(parked.name, live.name);
+
+        run(&mut rack, RackCommand::Rename(parked.id, "Spare".into()))?;
+        run(&mut rack, RackCommand::SetMix(parked.id, Bus::Monitor, false))?;
+        run(&mut rack, RackCommand::Move(parked.id, 1))?;
+        assert_eq!(loaded(&rack), [1, 0]);
+        let info = &rack.info()[1];
+        assert_eq!((info.id, info.name.as_str()), (parked.id, "Spare"));
+        assert!(!info.enabled && !info.mixes[Bus::Monitor as usize]);
+        let mut before = info.saved();
+        let (reply, copied) = std::sync::mpsc::channel();
+        run(&mut rack, RackCommand::Copy(parked.id, reply))?;
+        assert_eq!(copied.recv().unwrap()?.id, 0);
+        let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let export = folder.path().join("rack.wavelink");
+        run(&mut rack, RackCommand::Export(export.clone(), [true; MIXES]))?;
+        let bytes = std::fs::read(export).map_err(|error| error.to_string())?;
+        let file: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        assert_eq!(file[0]["filterConfigurations"].as_array().unwrap().len(), 2);
+        assert_eq!(loaded(&rack), [1, 0]);
+
+        // Enabling starts the worker with the saved state; disabling keeps it ready.
+        assert!(run(&mut rack, RackCommand::SetEnabled(parked.id, true))?);
+        assert_eq!(loaded(&rack), [1, 1]);
+        assert!(rack.parked.iter().all(Option::is_none));
+        before.enabled = true;
+        assert!(rack.info()[1].matches_saved(&before));
+        let [live, started] = [0, 1].map(|index| rack.effects[index][0].as_ref().unwrap());
+        assert_eq!(started.snapshot_state()?, live.snapshot_state()?);
+        run(&mut rack, RackCommand::SetEnabled(parked.id, false))?;
+        assert_eq!(loaded(&rack), [1, 1]);
+
+        // Opening an editor needs the worker, but must not enable the effect.
+        run(&mut rack, RackCommand::Import(vec![effect([false; MIXES])], true))?;
+        assert_eq!(loaded(&rack), [0]);
+        let mut pending = rack.wake(0, 48_000, 128)?.unwrap();
+        pending.install_audio(&mut audio);
+        pending.finish(&mut rack);
+        assert_eq!(loaded(&rack), [1]);
+        assert!(!rack.info()[0].enabled && !audio.is_active());
         Ok(())
     }
 
