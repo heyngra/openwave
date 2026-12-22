@@ -35,10 +35,6 @@ export struct ChannelRow {
     stream-muted: bool,
     linked: bool,
     fx-on: bool,
-    level-l: float,
-    level-r: float,
-    peak-l: float,
-    peak-r: float,
     hero: bool,
     hidden: bool,
     show-in-windows: bool,
@@ -48,6 +44,14 @@ export struct ChannelRow {
     error-text: string,
     apps: [AppIconItem],
     extra-apps: int,
+}
+
+// Kept out of ChannelRow so a level change does not invalidate the whole strip.
+export struct MeterRow {
+    level-l: float,
+    level-r: float,
+    peak-l: float,
+    peak-r: float,
 }
 
 export struct VstRow {
@@ -121,6 +125,8 @@ export global MixerState {
     in property <string> stream-name;
     callback rename-mix(bool, string);
     in-out property <[ChannelRow]> channels;
+    // Indexed by ChannelRow.index.
+    in property <[MeterRow]> meters;
     in-out property <ChannelRow> sheet-ch;
     in-out property <[string]> capture-options: ["None"];
     in-out property <int> hidden-count: 0;

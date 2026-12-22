@@ -157,6 +157,7 @@ fn device_menus_reuse_labels_and_follow_displayed_ids() {
 
 struct UiModels {
     channels: Rc<VecModel<ChannelRow>>,
+    meters: Rc<VecModel<MeterRow>>,
     channel_apps: [ChannelApps; driver_mix::CHANNELS.len()],
     virtual_channels: HashMap<String, VirtualChannelUi>,
     outputs: DeviceMenu<audio::AudioEndpoint, 2>,
@@ -214,6 +215,7 @@ impl UiModels {
 
     fn new(window: &MainWindow) -> Self {
         let channels = Rc::new(VecModel::<ChannelRow>::default());
+        let meters = Rc::new(VecModel::<MeterRow>::default());
         let channel_apps = Default::default();
         let outputs = DeviceMenu::new(["Windows default", "Off"]);
         let captures = DeviceMenu::new(["None"]);
@@ -231,6 +233,7 @@ impl UiModels {
         ms.set_custom_levels(ModelRc::from(custom_levels.clone()));
         ms.set_custom_output_indices(ModelRc::from(custom_output_indices.clone()));
         ms.set_channels(ModelRc::from(channels.clone()));
+        ms.set_meters(ModelRc::from(meters.clone()));
         ms.set_output_options(ModelRc::from(outputs.labels[0].clone()));
         ms.set_stream_output_options(ModelRc::from(outputs.labels[1].clone()));
         ms.set_capture_options(ModelRc::from(captures.labels[0].clone()));
@@ -245,6 +248,7 @@ impl UiModels {
 
         Self {
             channels,
+            meters,
             channel_apps,
             virtual_channels: HashMap::new(),
             outputs,
@@ -327,32 +331,12 @@ impl StereoMeter {
             .any(|(new, old)| (new >= 1.0) != (old >= 1.0) || (new - old).abs() > threshold)
     }
 
-    fn publish(&mut self, rows: &VecModel<ChannelRow>, index: usize, threshold: f32) {
-        if self.changed(threshold)
-            && let Some(mut row) = rows.row_data(index)
-        {
+    fn publish(&mut self, rows: &VecModel<MeterRow>, index: usize, threshold: f32) {
+        if self.changed(threshold) {
             self.published = self.values();
-            [row.level_l, row.level_r, row.peak_l, row.peak_r] = self.published;
-            rows.set_row_data(index, row);
         }
-    }
-
-    fn sync_row(&mut self, rows: &VecModel<ChannelRow>, mut row: ChannelRow, threshold: f32) {
-        let index = row.index as usize;
-        let old = rows.row_data(index);
-        if !self.changed(threshold) {
-            [row.level_l, row.level_r, row.peak_l, row.peak_r] = self.published;
-            if old.as_ref() == Some(&row) {
-                return;
-            }
-        }
-        self.published = self.values();
-        [row.level_l, row.level_r, row.peak_l, row.peak_r] = self.published;
-        if old.is_some() {
-            rows.set_row_data(index, row);
-        } else {
-            rows.push(row);
-        }
+        let [level_l, level_r, peak_l, peak_r] = self.published;
+        sync_row(rows, index, MeterRow { level_l, level_r, peak_l, peak_r });
     }
 
     fn update(&mut self, tick: &MeterTick, raw: [f32; 2]) {
@@ -405,7 +389,7 @@ mod meter_tests {
     #[test]
     fn wheel_steps_accumulate_before_the_next_meter_tick() {
         let rows = ModelRc::from(Rc::new(VecModel::from(vec![ChannelRow {
-            level_l: 0.75,
+            fx_on: true,
             ..Default::default()
         }])));
         let mut config = config::MixerConfig::default();
@@ -415,7 +399,7 @@ mod meter_tests {
         }
         let row = rows.row_data(0).unwrap();
         assert!((row.monitor - 0.2).abs() < 1e-6);
-        assert_eq!(row.level_l, 0.75);
+        assert!(row.fx_on);
     }
 
     #[test]
@@ -438,10 +422,10 @@ mod meter_tests {
     }
 
     #[test]
-    fn small_changes_accumulate_until_published_and_metadata_stays_current() {
+    fn small_changes_accumulate_until_published_and_follow_a_moved_row() {
         let rows = VecModel::default();
         let mut meter = StereoMeter::default();
-        meter.sync_row(&rows, ChannelRow::default(), 0.002);
+        meter.publish(&rows, 0, 0.002);
         meter.levels = [0.0007, 0.0];
         meter.publish(&rows, 0, 0.001);
         assert_eq!(rows.row_data(0).unwrap().level_l, 0.0);
@@ -449,12 +433,11 @@ mod meter_tests {
         meter.publish(&rows, 0, 0.001);
         assert_eq!(rows.row_data(0).unwrap().level_l, meter.levels[0]);
         meter.levels[0] += 0.0007;
-        let row = ChannelRow { hidden: true, ..Default::default() };
-        meter.sync_row(&rows, row, 0.002);
-        let row = rows.row_data(0).unwrap();
-        assert!(row.hidden);
-        assert_eq!(row.level_l, meter.levels[0]);
+        meter.publish(&rows, 0, 0.0);
         assert!(!meter.changed(0.0));
+        rows.set_row_data(0, MeterRow::default());
+        meter.publish(&rows, 0, 0.002);
+        assert_eq!(rows.row_data(0).unwrap().level_l, meter.levels[0]);
     }
 
     #[test]
@@ -477,6 +460,14 @@ mod meter_tests {
         assert_eq!(meter.values(), [0.0; 4]);
         meter.update(&tick, [0.0, 1.0]);
         assert_eq!(meter.peaks, [0.0, peak[0]]);
+    }
+}
+
+fn sync_row<T: PartialEq + Clone + 'static>(model: &VecModel<T>, index: usize, row: T) {
+    match model.row_data(index) {
+        Some(old) if old == row => {}
+        Some(_) => model.set_row_data(index, row),
+        None => model.push(row),
     }
 }
 
@@ -2201,14 +2192,14 @@ fn sync_meters_fast(window: &MainWindow, page: Page, m: &Mixer, models: &mut UiM
         let meter = &mut models.ch_meters[idx];
         meter.update_reading(&tick, reading);
         if page == Page::Mixer {
-            meter.publish(&models.channels, idx, 0.001);
+            meter.publish(&models.meters, idx, 0.001);
         }
     }
     if matches!(page, Page::Mixer | Page::Effects) {
         for (id, channel) in &mut models.virtual_channels {
             let raw = virtual_reading(Some(levels), id).map_or([0.0; 2], |reading| reading.peak);
             channel.meter.update(&tick, raw);
-            channel.meter.publish(&models.channels, channel.index, 0.0);
+            channel.meter.publish(&models.meters, channel.index, 0.0);
         }
     }
     tick.update_mix(models, levels);
@@ -2338,9 +2329,9 @@ fn sync_ui(
                 .unwrap_or_default(),
             apps,
             extra_apps,
-            ..Default::default()
         };
-        meter.sync_row(&models.channels, row, 0.002);
+        meter.publish(&models.meters, idx, 0.002);
+        sync_row(&models.channels, idx, row);
     }
     let mut row_count = driver_mix::CHANNELS.len();
     let virtual_inputs = m
@@ -2391,11 +2382,15 @@ fn sync_ui(
             let raw = virtual_reading(levels, id).map_or([0.0; 2], |reading| reading.peak);
             channel.meter.update(tick, raw);
         }
-        channel.meter.sync_row(&models.channels, row, 0.0);
+        channel.meter.publish(&models.meters, row_count, 0.0);
+        sync_row(&models.channels, row_count, row);
         row_count += 1;
     }
     while models.channels.row_count() > row_count {
         models.channels.remove(models.channels.row_count() - 1);
+    }
+    while models.meters.row_count() > row_count {
+        models.meters.remove(models.meters.row_count() - 1);
     }
     let (Some(page), Some(tick)) = (page, tick) else {
         models.last_page = None;

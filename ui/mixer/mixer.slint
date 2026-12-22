@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
-import { Ui, Page, MixerState, MicState, SettingsState, ChannelRow, VirtualDeviceRow } from "../state.slint";
+import { Ui, Page, MixerState, MicState, SettingsState, ChannelRow, MeterRow, VirtualDeviceRow } from "../state.slint";
 import { Icon, AppIcon, SectionLabel, Toggle, Slider, Dropdown, IconButton, Button, ButtonKind, Divider, ListRow } from "../components/basics.slint";
 import { Fader, HMeter } from "../components/audio.slint";
 
@@ -58,7 +58,8 @@ component ChannelStrip inherits Rectangle {
     min-width: 132px;
     background: Theme.surface;
     border-radius: Theme.r-card;
-    private property <bool> clipping: max(ch.peak-l, ch.peak-r) >= 1;
+    private property <MeterRow> meter: MixerState.meters[ch.index];
+    private property <bool> clipping: max(meter.peak-l, meter.peak-r) >= 1;
     border-width: clipping ? 2px : selected ? 1px : 0px;
     border-color: clipping ? Theme.danger : Theme.line-strong;
 
@@ -101,9 +102,9 @@ component ChannelStrip inherits Rectangle {
         }
 
         HMeter {
-            left: root.ch.level-l;
-            right: root.ch.level-r;
-            peak: max(root.ch.peak-l, root.ch.peak-r);
+            left: root.meter.level-l;
+            right: root.meter.level-r;
+            peak: max(root.meter.peak-l, root.meter.peak-r);
             dim: root.ch.monitor-muted && root.ch.stream-muted;
         }
 

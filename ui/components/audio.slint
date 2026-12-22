@@ -86,17 +86,17 @@ export component HMeter inherits Rectangle {
     in property <length> bar-h: 4px;
     height: bar-h * 2 + 2px;
     opacity: dim ? 0.35 : 1.0;
-    for lvl[i] in [root.left, root.right]: Rectangle {
+    // Iterate over a count: an array literal is a new model on every level change, which recreates the bars.
+    // Rounded clips render through an offscreen texture, so the fill uses a plain one.
+    for i in 2: Rectangle {
         y: i * (root.bar-h + 2px);
         height: root.bar-h;
         border-radius: 1.5px;
         background: Theme.recessed;
-        clip: true;
         Rectangle {
             x: 0px;
-            width: parent.width * clamp(lvl, 0, 1);
+            width: parent.width * clamp(i == 0 ? root.left : root.right, 0, 1);
             clip: true;
-            border-radius: 1.5px;
             Rectangle {
                 x: 0px;
                 width: root.width;
