@@ -28,6 +28,8 @@ const STATE_INTERVAL: Duration = Duration::from_millis(250);
 const REPLICA_INTERVAL: Duration = Duration::from_millis(64);
 const STATE_REPLY_DELAY: Duration = Duration::from_millis(16);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+/// Includes the up to two seconds `vst_audio` waits before restarting a crashed worker.
+const REPLACEMENT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_EFFECTS: usize = 10;
 static EFFECT_ID: AtomicU64 = AtomicU64::new(0);
 static VST_SANDBOX: AtomicBool = AtomicBool::new(false);
@@ -583,18 +585,10 @@ impl EffectWorker {
         let [_, copies @ ..] = row;
         let request = self.request_snapshot()?;
         let previous = self.receive_snapshot(request, Instant::now() + REQUEST_TIMEOUT)?;
+        let pid = self.instance.controller().worker_pid();
         if let Err(error) = Self::restore_all([Some(self)], &state) {
-            let rollback = Self::restore_all([Some(self)], &previous).or_else(|failure| {
-                if self.instance.status() != vst_audio::Status::Failed {
-                    return Err(failure);
-                }
-                self.instance
-                    .controller()
-                    .request(Command::Recover { use_previous: false })
-                    .map_err(|e| e.to_string())
-                    .and_then(|id| self.wait_for_state_change(id, Instant::now() + REQUEST_TIMEOUT))
-                    .map(|_| ())
-            });
+            let rollback = Self::restore_all([Some(self)], &previous)
+                .or_else(|_| self.wait_for_replacement(pid));
             self.store_state(Cow::Owned(previous));
             rollback.map_err(|restore| {
                 format!("{error}; could not restore the previous preset: {restore}")
@@ -617,6 +611,33 @@ impl EffectWorker {
             self.store_state(Cow::Owned(previous));
         }
         self.changed_state.take();
+        Ok(())
+    }
+
+    /// Waits until a new worker, started from the last saved state, replaces the one that
+    /// rejected a preset. The status is no help here: it only returns to running once audio
+    /// flows, which never happens for a switched-off effect.
+    fn wait_for_replacement(&self, rejected: u32) -> Result<(), String> {
+        let controller = self.instance.controller();
+        let deadline = Instant::now() + REPLACEMENT_TIMEOUT;
+        while controller.worker_pid() == rejected {
+            if Instant::now() >= deadline {
+                return Err("The VST worker did not restart in time".into());
+            }
+            if self.instance.status() == vst_audio::Status::Failed {
+                let recovered = controller
+                    .request(Command::Recover { use_previous: false })
+                    .map_err(|error| error.to_string())
+                    .and_then(|id| self.wait_for_state_change(id, deadline));
+                // An automatic restart may have started first, which refuses this request.
+                if let Err(error) = recovered
+                    && self.instance.status() == vst_audio::Status::Failed
+                {
+                    return Err(error);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         Ok(())
     }
 
