@@ -1,9 +1,11 @@
 import { LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
-import { Ui, Page, SettingsState, EffectModule, EffectParam, EffectBus, MixerState, MicState, EffectsState, VstRow } from "../state.slint";
+import { Ui, Page, SettingsState, EffectModule, EffectParam, EffectBus, MixerState, MicState, EffectsState, VstRow, PresetSheet } from "../state.slint";
 import { Icon, Panel, Chip, Toggle, Seg, Slider, Button, ButtonKind, Divider } from "../components/basics.slint";
 import { HMeter } from "../components/audio.slint";
+import { EqGraph, EqBandControls } from "equalizer.slint";
+import { PresetBar, PresetDialogs } from "presets.slint";
 
 component EffectCard inherits Rectangle {
     in property <string> name;
@@ -69,130 +71,6 @@ component VstCard inherits EffectCard {
     }
 }
 
-component EqGraph inherits Rectangle {
-    in property <float> low-gain: 0.5;
-    in property <float> mid-gain: 0.5;
-    in property <float> high-gain: 0.5;
-    in property <bool> hpf-on: false;
-    min-height: 180px;
-    border-radius: Theme.r-control;
-    background: Theme.recessed;
-    clip: true;
-
-    private property <length> plot-x: 38px;
-    private property <length> plot-y: 12px;
-    private property <length> plot-w: max(1px, self.width - 54px);
-    private property <length> plot-h: max(1px, self.height - 34px);
-
-    for row[i] in [0.12, 0.5, 0.88]: Rectangle {
-        x: root.plot-x;
-        y: root.plot-y + root.plot-h * row;
-        width: root.plot-w;
-        height: 1px;
-        background: i == 1 ? Theme.line-strong : Theme.line;
-    }
-    for lbl[i] in ["+12", "0 dB", "−12"]: Text {
-        x: 8px;
-        y: root.plot-y + root.plot-h * (i == 0 ? 0.12 : i == 1 ? 0.5 : 0.88) - 7px;
-        text: lbl;
-        color: Theme.faint;
-        font-size: Theme.font-micro;
-    }
-    for col in [0.12, 0.27, 0.42, 0.56, 0.72, 0.86]: Rectangle {
-        x: root.plot-x + root.plot-w * col;
-        y: root.plot-y;
-        width: 1px;
-        height: root.plot-h;
-        background: Theme.line;
-    }
-    for f[i] in ["50", "120", "500", "1k", "4k", "16k"]: Text {
-        x: root.plot-x + root.plot-w * (i == 0 ? 0.12 : i == 1 ? 0.27 : i == 2 ? 0.42 : i == 3 ? 0.56 : i == 4 ? 0.72 : 0.86) - 10px;
-        y: parent.height - 17px;
-        text: f;
-        color: Theme.faint;
-        font-size: Theme.font-micro;
-    }
-
-    private property <float> pw: plot-w / 1px;
-    private property <float> ph: plot-h / 1px;
-    private property <float> x-hpf: pw * 0.16;
-    private property <float> y-hpf: ph * 0.50;
-    private property <float> x-low: pw * 0.27;
-    private property <float> y-low: ph * (0.88 - root.low-gain * 0.76);
-    private property <float> x-mid: pw * 0.56;
-    private property <float> y-mid: ph * (0.88 - root.mid-gain * 0.76);
-    private property <float> x-high: pw * 0.81;
-    private property <float> y-high: ph * (0.88 - root.high-gain * 0.76);
-    private property <float> y-start: root.hpf-on ? root.ph * 0.92 : root.y-low;
-
-    Path {
-        x: root.plot-x;
-        y: root.plot-y;
-        width: root.plot-w;
-        height: root.plot-h;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: root.pw;
-        viewbox-height: root.ph;
-        stroke: Theme.ok;
-        stroke-width: 2px;
-        MoveTo { x: 0; y: root.y-start; }
-        LineTo { x: root.pw * 0.07; y: root.y-start; }
-        CubicTo {
-            control-1-x: root.pw * 0.11; control-1-y: root.y-start;
-            control-2-x: root.pw * 0.12; control-2-y: root.hpf-on ? root.y-hpf : root.y-low;
-            x: root.x-hpf; y: root.hpf-on ? root.y-hpf : root.y-low;
-        }
-        CubicTo {
-            control-1-x: root.pw * 0.20; control-1-y: root.hpf-on ? root.y-hpf : root.y-low;
-            control-2-x: root.pw * 0.22; control-2-y: root.y-low;
-            x: root.x-low; y: root.y-low;
-        }
-        CubicTo {
-            control-1-x: root.pw * 0.37; control-1-y: root.y-low;
-            control-2-x: root.pw * 0.46; control-2-y: root.y-mid;
-            x: root.x-mid; y: root.y-mid;
-        }
-        CubicTo {
-            control-1-x: root.pw * 0.66; control-1-y: root.y-mid;
-            control-2-x: root.pw * 0.72; control-2-y: root.y-high;
-            x: root.x-high; y: root.y-high;
-        }
-        LineTo { x: root.pw; y: root.y-high; }
-    }
-
-    for pt in [
-        { x: root.x-low, y: root.y-low },
-        { x: root.x-mid, y: root.y-mid },
-        { x: root.x-high, y: root.y-high },
-    ]: Rectangle {
-        x: root.plot-x + pt.x * 1px - 5px;
-        y: root.plot-y + pt.y * 1px - 5px;
-        width: 10px;
-        height: 10px;
-        border-radius: 5px;
-        background: Theme.recessed;
-        border-width: 2px;
-        border-color: Theme.ok;
-    }
-}
-
-component BandControl inherits VerticalLayout {
-    in property <string> label;
-    in property <string> freq;
-    in property <string> readout;
-    in property <float> value;
-    callback changed(float);
-    vertical-stretch: 0;
-    spacing: 4px;
-    HorizontalLayout {
-        height: 16px;
-        Text { horizontal-stretch: 1; text: root.label + ", " + root.freq; color: Theme.dim; font-size: Theme.font-small; vertical-alignment: center; }
-        Text { text: root.readout; color: Theme.text; font-size: Theme.font-value; font-weight: 600; vertical-alignment: center; }
-    }
-    Slider { value: root.value; bipolar: true; changed(v) => { root.changed(v); } }
-}
-
 export component EffectsPage inherits Rectangle {
     private property <bool> library;
     private property <float> voice-strength: EffectsState.virtual-channel ? EffectsState.virtual-strength : MicState.voice-strength;
@@ -237,6 +115,8 @@ export component EffectsPage inherits Rectangle {
             }
         }
 
+        PresetBar { }
+
         Flickable {
             vertical-stretch: 0;
             height: 88px;
@@ -256,7 +136,7 @@ export component EffectsPage inherits Rectangle {
                 Icon { y: 36px; source: Icons.chevron-right; tint: Theme.faint; size: 14px; }
                 BuiltinCard {
                     name: "EQ";
-                    summary: EffectsState.hpf-on ? @tr("OpenWave" => "3-Band") + ", HPF" : @tr("OpenWave" => "3-Band");
+                    summary: @tr("OpenWave" => "Bands: {}", EffectsState.eq-band-count) + (EffectsState.hpf-on ? ", HPF" : "");
                     icon: Icons.sliders-horizontal;
                     on: EffectsState.eq-on;
                     selected: Ui.effects-module == EffectModule.equalizer;
@@ -336,12 +216,12 @@ export component EffectsPage inherits Rectangle {
             vertical-stretch: 1;
 
             if Ui.effects-module == EffectModule.equalizer: VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
+                padding: 12px;
+                spacing: 8px;
                 HorizontalLayout {
                     vertical-stretch: 0;
                     spacing: 6px;
-                    Text { text: @tr("OpenWave" => "3-Band EQ"); color: Theme.text; font-size: Theme.font-xl; font-weight: 600; vertical-alignment: center; }
+                    Text { text: @tr("OpenWave" => "Equalizer"); color: Theme.text; font-size: Theme.font-xl; font-weight: 600; vertical-alignment: center; }
                     Rectangle { width: 8px; }
                     for p[i] in [@tr("OpenWave" => "Flat"), @tr("OpenWave" => "Broadcast"), @tr("OpenWave" => "Warmth"), @tr("OpenWave" => "Presence"), "Podcast"]: Chip {
                         text: p;
@@ -350,25 +230,12 @@ export component EffectsPage inherits Rectangle {
                         clicked => { EffectsState.set-eq-preset(i); }
                     }
                     Rectangle { horizontal-stretch: 1; }
-                    Text { text: @tr("OpenWave" => "High-pass 80 Hz"); color: Theme.dim; font-size: Theme.font-small; vertical-alignment: center; }
+                    Text { text: @tr("OpenWave" => "High-pass {}", EffectsState.hpf-label); color: Theme.dim; font-size: Theme.font-small; vertical-alignment: center; }
                     Toggle { y: 4px; on: EffectsState.hpf-on; toggled(v) => { EffectsState.toggle-hpf(v); } }
                 }
 
-                EqGraph {
-                    vertical-stretch: 1;
-                    low-gain: EffectsState.low-gain;
-                    mid-gain: EffectsState.mid-gain;
-                    high-gain: EffectsState.high-gain;
-                    hpf-on: EffectsState.hpf-on;
-                }
-
-                HorizontalLayout {
-                    vertical-stretch: 0;
-                    spacing: 24px;
-                    BandControl { horizontal-stretch: 1; label: @tr("OpenWave" => "Low"); freq: "120 Hz"; readout: EffectsState.low-label; value: EffectsState.low-gain; changed(v) => { EffectsState.set-parameter(EffectParam.low-gain, v); } }
-                    BandControl { horizontal-stretch: 1; label: @tr("OpenWave" => "Mid"); freq: "1.0 kHz"; readout: EffectsState.mid-label; value: EffectsState.mid-gain; changed(v) => { EffectsState.set-parameter(EffectParam.mid-gain, v); } }
-                    BandControl { horizontal-stretch: 1; label: @tr("OpenWave" => "High"); freq: "8.0 kHz"; readout: EffectsState.high-label; value: EffectsState.high-gain; changed(v) => { EffectsState.set-parameter(EffectParam.high-gain, v); } }
-                }
+                EqGraph { vertical-stretch: 1; }
+                EqBandControls { }
             }
 
             if Ui.effects-module == EffectModule.gate: VerticalLayout {
@@ -515,6 +382,7 @@ export component EffectsPage inherits Rectangle {
             }
         }
     }
+    if EffectsState.preset-sheet != PresetSheet.none: PresetDialogs { }
     if root.library: Rectangle {
         background: Theme.scrim.with-alpha(0.55);
         TouchArea { clicked => { root.library = false; } }

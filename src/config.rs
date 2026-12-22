@@ -134,6 +134,8 @@ pub struct Settings {
     pub hidden_channels: [bool; CHANNELS.len()],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_slots: Vec<CaptureSlot>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub preset_links: std::collections::BTreeMap<String, u64>,
     /// Whether the strips currently hold the mutes used without the Elgato driver.
     #[serde(default)]
     universal_mutes: bool,
@@ -229,6 +231,7 @@ impl Default for Settings {
             keep_kernel_mix_on_quit: false,
             hidden_channels: [false; CHANNELS.len()],
             capture_slots: Vec::new(),
+            preset_links: Default::default(),
             universal_mutes: false,
         }
     }
@@ -1273,13 +1276,13 @@ mod tests {
 
         config.stream_deck_enabled = true;
         config.strips[0].builtin_dsp.eq.enabled = true;
-        config.strips[0].builtin_dsp.eq.mid_gain_db = 999.0;
+        config.strips[0].builtin_dsp.eq.bands[1].as_mut().unwrap().gain_db = 999.0;
         config.strips[0].builtin_dsp.compressor.enabled = true;
         config.strips[0].builtin_dsp.compressor.ratio = -5.0;
         config.strips[0].builtin_dsp.noise_gate.enabled = true;
         config.strips[0].builtin_dsp.noise_gate.open_threshold_db = f32::NAN;
         config.upgrade();
-        assert!(config.strips[0].builtin_dsp.eq.mid_gain_db <= 18.0);
+        assert!(config.strips[0].builtin_dsp.eq.bands[1].unwrap().gain_db <= 18.0);
         assert!(config.strips[0].builtin_dsp.compressor.ratio >= 1.0);
         assert!(config.strips[0].builtin_dsp.noise_gate.open_threshold_db.is_finite());
 

@@ -380,22 +380,6 @@ msgid "Export rack"
 msgstr "ラックを書き出す"
 
 msgctxt "OpenWave"
-msgid "High-pass 80 Hz"
-msgstr "ハイパス 80 Hz"
-
-msgctxt "OpenWave"
-msgid "Low"
-msgstr "低域"
-
-msgctxt "OpenWave"
-msgid "Mid"
-msgstr "中域"
-
-msgctxt "OpenWave"
-msgid "High"
-msgstr "高域"
-
-msgctxt "OpenWave"
 msgid "Noise Gate"
 msgstr "ノイズゲート"
 
@@ -500,14 +484,6 @@ msgid "Presence"
 msgstr "存在感"
 
 msgctxt "OpenWave"
-msgid "3-Band"
-msgstr "3 バンド"
-
-msgctxt "OpenWave"
-msgid "3-Band EQ"
-msgstr "3 バンド EQ"
-
-msgctxt "OpenWave"
 msgid "VST2 folder"
 msgstr "VST2 フォルダー"
 
@@ -606,3 +582,107 @@ msgstr "ベータ版"
 msgctxt "OpenWave"
 msgid "Not connected"
 msgstr "未接続"
+
+msgctxt "OpenWave"
+msgid "Bands: {}"
+msgstr "バンド: {}"
+
+msgctxt "OpenWave"
+msgid "Equalizer"
+msgstr "イコライザー"
+
+msgctxt "OpenWave"
+msgid "High-pass {}"
+msgstr "ハイパス {}"
+
+msgctxt "OpenWave"
+msgid "Low shelf"
+msgstr "ローシェルフ"
+
+msgctxt "OpenWave"
+msgid "Bell"
+msgstr "ベル"
+
+msgctxt "OpenWave"
+msgid "High shelf"
+msgstr "ハイシェルフ"
+
+msgctxt "OpenWave"
+msgid "Notch"
+msgstr "ノッチ"
+
+msgctxt "OpenWave"
+msgid "High-pass"
+msgstr "ハイパス"
+
+msgctxt "OpenWave"
+msgid "Add band"
+msgstr "バンドを追加"
+
+msgctxt "OpenWave"
+msgid "Frequency"
+msgstr "周波数"
+
+msgctxt "OpenWave"
+msgid "Gain"
+msgstr "ゲイン"
+
+msgctxt "OpenWave"
+msgid "Cutoff"
+msgstr "カットオフ"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "プリセット"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "プリセットなし"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "名前を付けて保存"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "プリセット名"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "未保存の変更"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "このプリセットを読み込むと、未保存の設定は置き換えられます。"
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "破棄"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "使用中: {}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "複製"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "エクスポート"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "このプリセットを削除しますか？チャンネルの音はそのままです。"
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "プリセット一覧"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "すべてエクスポート"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "保存されたプリセットはまだありません。"

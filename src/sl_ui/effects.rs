@@ -1,6 +1,9 @@
 use super::*;
 use crate::plugins;
 use openwave::builtin_dsp::{BuiltinEffectConfig, DetectorMode, EqPreset};
+mod eq;
+mod presets;
+use crate::config::config_path as openwave_config_path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 type Reply<T> = Receiver<Result<T, String>>;
@@ -16,6 +19,7 @@ pub(crate) struct RackActions {
     pending: Option<Pending>,
     clipboard: Option<plugins::SavedEffect>,
     error: Option<String>,
+    presets: presets::Store,
 }
 
 impl RackActions {
@@ -71,6 +75,16 @@ pub(super) fn select_channel(m: &mut Mixer, index: i32, id: &str) {
     }
 }
 
+fn channel_dsp<'a>(
+    m: &'a Mixer,
+    ch: usize,
+    default_mix: &'a crate::vdev_mixer::ChannelMix,
+) -> &'a BuiltinEffectConfig {
+    m.rack_virtual_target.as_deref().map_or(&m.config.strips[ch].builtin_dsp, |id| {
+        &m.config.virtual_channel_mix.get(id).unwrap_or(default_mix).dsp
+    })
+}
+
 fn edit_channel_dsp(m: &mut Mixer, edit: impl FnOnce(&mut BuiltinEffectConfig)) {
     if let Some(id) = m.rack_virtual_target.clone() {
         edit_virtual_channel(m, &id, |mix| edit(&mut mix.dsp));
@@ -84,9 +98,6 @@ impl EffectParam {
     fn apply_position(self, dsp: &mut BuiltinEffectConfig, position: f32) {
         let value = self.value(position);
         match self {
-            Self::LowGain => dsp.eq.low_gain_db = value,
-            Self::MidGain => dsp.eq.mid_gain_db = value,
-            Self::HighGain => dsp.eq.high_gain_db = value,
             Self::GateThreshold => dsp.noise_gate.open_threshold_db = value,
             Self::GateAttack => dsp.noise_gate.attack_ms = value,
             Self::GateHold => dsp.noise_gate.hold_ms = value,
@@ -95,14 +106,10 @@ impl EffectParam {
             Self::CompressorRatio => dsp.compressor.ratio = value,
             Self::CompressorMakeup => dsp.compressor.makeup_gain_db = value,
         }
-        if matches!(self, Self::LowGain | Self::MidGain | Self::HighGain) {
-            dsp.eq.enabled = true;
-        }
     }
 
     fn range(self) -> (f32, f32) {
         match self {
-            Self::LowGain | Self::MidGain | Self::HighGain => (-12.0, 12.0),
             Self::GateThreshold => (-70.0, -10.0),
             Self::GateAttack => (0.5, 50.0),
             Self::GateHold => (5.0, 300.0),
@@ -164,20 +171,8 @@ pub(super) fn wire_callbacks(window: &MainWindow, mixer: &Rc<RefCell<Mixer>>) {
         });
     });
 
-    let m = mixer.clone();
-    fx.on_set_eq_preset(move |idx| {
-        if let Some(&p) = EqPreset::ALL.get(idx as usize) {
-            edit_channel_dsp(&mut m.borrow_mut(), |dsp| {
-                dsp.eq = p.config();
-                dsp.eq.enabled = true;
-            });
-        }
-    });
-
-    let m = mixer.clone();
-    fx.on_toggle_hpf(move |on| {
-        edit_channel_dsp(&mut m.borrow_mut(), |dsp| dsp.eq.hpf_enabled = on);
-    });
+    eq::wire_callbacks(window, mixer);
+    presets::wire_callbacks(window, mixer);
 
     let m = mixer.clone();
     fx.on_set_parameter(move |param, position| {
@@ -360,10 +355,8 @@ pub(super) fn sync(window: &MainWindow, m: &Mixer, models: &UiModels, ch: usize)
         !m.software_effects(ch) && m.device.as_ref().is_some_and(|report| report.settings.is_ok());
     let virtual_id = m.rack_virtual_target.as_deref();
     fx.set_virtual_channel(virtual_id.is_some());
-    let default_mix = std::cell::LazyCell::new(crate::vdev_mixer::ChannelMix::default);
-    let dsp = virtual_id.map_or(&m.config.strips[ch].builtin_dsp, |id| {
-        &m.config.virtual_channel_mix.get(id).unwrap_or(&default_mix).dsp
-    });
+    let default_mix = crate::vdev_mixer::ChannelMix::default();
+    let dsp = channel_dsp(m, ch, &default_mix);
     if let Some(id) = virtual_id {
         let mix = m.config.virtual_channel_mix.get(id).unwrap_or(&default_mix);
         fx.set_virtual_voice(mix.voice_enabled);
@@ -407,26 +400,8 @@ pub(super) fn sync(window: &MainWindow, m: &Mixer, models: &UiModels, ch: usize)
     fx.set_voice_noise(m.config.speech_noise_suppression);
     fx.set_voice_auto_makeup(m.config.speech_auto_makeup);
 
-    fx.set_eq_on(dsp.eq.enabled);
-    const PRESET_TOLERANCE_DB: f32 = 0.05;
-    let eq_preset_idx = EqPreset::ALL
-        .iter()
-        .position(|preset| {
-            let p = preset.config();
-            (p.low_gain_db - dsp.eq.low_gain_db).abs() < PRESET_TOLERANCE_DB
-                && (p.mid_gain_db - dsp.eq.mid_gain_db).abs() < PRESET_TOLERANCE_DB
-                && (p.high_gain_db - dsp.eq.high_gain_db).abs() < PRESET_TOLERANCE_DB
-                && p.hpf_enabled == dsp.eq.hpf_enabled
-        })
-        .map_or(-1, |i| i as i32);
-    fx.set_eq_preset(eq_preset_idx);
-    fx.set_hpf_on(dsp.eq.hpf_enabled);
-    fx.set_low_gain(EffectParam::LowGain.position(dsp.eq.low_gain_db));
-    fx.set_mid_gain(EffectParam::MidGain.position(dsp.eq.mid_gain_db));
-    fx.set_high_gain(EffectParam::HighGain.position(dsp.eq.high_gain_db));
-    fx.set_low_label(SharedString::from(format!("{:+.1} dB", dsp.eq.low_gain_db)));
-    fx.set_mid_label(SharedString::from(format!("{:+.1} dB", dsp.eq.mid_gain_db)));
-    fx.set_high_label(SharedString::from(format!("{:+.1} dB", dsp.eq.high_gain_db)));
+    eq::show(&fx, &dsp.eq);
+    presets::show(window, m);
 
     fx.set_comp_on(dsp.compressor.enabled);
     fx.set_comp_thresh(EffectParam::CompressorThreshold.position(dsp.compressor.threshold_db));
@@ -482,24 +457,9 @@ mod tests {
     }
 
     #[test]
-    fn adjusting_eq_enables_it_without_changing_other_bands() {
-        let mut dsp = BuiltinEffectConfig::default();
-        dsp.eq.enabled = false;
-        let before = dsp.eq.clone();
-        EffectParam::MidGain.apply_position(&mut dsp, 0.75);
-        assert!(dsp.eq.enabled);
-        assert_eq!(dsp.eq.mid_gain_db, 6.0);
-        assert_eq!(dsp.eq.low_gain_db, before.low_gain_db);
-        assert_eq!(dsp.eq.high_gain_db, before.high_gain_db);
-    }
-
-    #[test]
     fn sliders_round_trip_and_clamp_at_their_limits() {
         use EffectParam::*;
         for param in [
-            LowGain,
-            MidGain,
-            HighGain,
             GateThreshold,
             GateAttack,
             GateHold,
@@ -516,7 +476,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(LowGain.value(0.5), 0.0);
         assert_eq!(GateAttack.value(0.0), 0.5);
         assert_eq!(CompressorRatio.value(1.0), 20.0);
     }

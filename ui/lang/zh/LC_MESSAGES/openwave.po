@@ -380,22 +380,6 @@ msgid "Export rack"
 msgstr "导出效果链"
 
 msgctxt "OpenWave"
-msgid "High-pass 80 Hz"
-msgstr "高通 80 Hz"
-
-msgctxt "OpenWave"
-msgid "Low"
-msgstr "低频"
-
-msgctxt "OpenWave"
-msgid "Mid"
-msgstr "中频"
-
-msgctxt "OpenWave"
-msgid "High"
-msgstr "高频"
-
-msgctxt "OpenWave"
 msgid "Noise Gate"
 msgstr "噪声门"
 
@@ -500,14 +484,6 @@ msgid "Presence"
 msgstr "临场感"
 
 msgctxt "OpenWave"
-msgid "3-Band"
-msgstr "三段"
-
-msgctxt "OpenWave"
-msgid "3-Band EQ"
-msgstr "三段均衡器"
-
-msgctxt "OpenWave"
 msgid "VST2 folder"
 msgstr "VST2 文件夹"
 
@@ -606,3 +582,107 @@ msgstr "测试版"
 msgctxt "OpenWave"
 msgid "Not connected"
 msgstr "未连接"
+
+msgctxt "OpenWave"
+msgid "Bands: {}"
+msgstr "频段：{}"
+
+msgctxt "OpenWave"
+msgid "Equalizer"
+msgstr "均衡器"
+
+msgctxt "OpenWave"
+msgid "High-pass {}"
+msgstr "高通 {}"
+
+msgctxt "OpenWave"
+msgid "Low shelf"
+msgstr "低架"
+
+msgctxt "OpenWave"
+msgid "Bell"
+msgstr "钟形"
+
+msgctxt "OpenWave"
+msgid "High shelf"
+msgstr "高架"
+
+msgctxt "OpenWave"
+msgid "Notch"
+msgstr "陷波"
+
+msgctxt "OpenWave"
+msgid "High-pass"
+msgstr "高通"
+
+msgctxt "OpenWave"
+msgid "Add band"
+msgstr "添加频段"
+
+msgctxt "OpenWave"
+msgid "Frequency"
+msgstr "频率"
+
+msgctxt "OpenWave"
+msgid "Gain"
+msgstr "增益"
+
+msgctxt "OpenWave"
+msgid "Cutoff"
+msgstr "截止频率"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "预设"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "无预设"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "另存为"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "预设名称"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "未保存的更改"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "加载此预设将替换尚未保存的设置。"
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "放弃"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "使用者：{}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "复制"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "导出"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "删除此预设？各声道的声音保持不变。"
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "预设列表"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "全部导出"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "尚未保存任何预设。"

@@ -380,22 +380,6 @@ msgid "Export rack"
 msgstr "체인 내보내기"
 
 msgctxt "OpenWave"
-msgid "High-pass 80 Hz"
-msgstr "고역 통과 80 Hz"
-
-msgctxt "OpenWave"
-msgid "Low"
-msgstr "저음"
-
-msgctxt "OpenWave"
-msgid "Mid"
-msgstr "중음"
-
-msgctxt "OpenWave"
-msgid "High"
-msgstr "고음"
-
-msgctxt "OpenWave"
 msgid "Noise Gate"
 msgstr "노이즈 게이트"
 
@@ -500,14 +484,6 @@ msgid "Presence"
 msgstr "존재감"
 
 msgctxt "OpenWave"
-msgid "3-Band"
-msgstr "3밴드"
-
-msgctxt "OpenWave"
-msgid "3-Band EQ"
-msgstr "3밴드 EQ"
-
-msgctxt "OpenWave"
 msgid "VST2 folder"
 msgstr "VST2 폴더"
 
@@ -606,3 +582,107 @@ msgstr "베타"
 msgctxt "OpenWave"
 msgid "Not connected"
 msgstr "연결되지 않음"
+
+msgctxt "OpenWave"
+msgid "Bands: {}"
+msgstr "밴드: {}"
+
+msgctxt "OpenWave"
+msgid "Equalizer"
+msgstr "이퀄라이저"
+
+msgctxt "OpenWave"
+msgid "High-pass {}"
+msgstr "하이패스 {}"
+
+msgctxt "OpenWave"
+msgid "Low shelf"
+msgstr "로우 셸프"
+
+msgctxt "OpenWave"
+msgid "Bell"
+msgstr "벨"
+
+msgctxt "OpenWave"
+msgid "High shelf"
+msgstr "하이 셸프"
+
+msgctxt "OpenWave"
+msgid "Notch"
+msgstr "노치"
+
+msgctxt "OpenWave"
+msgid "High-pass"
+msgstr "하이패스"
+
+msgctxt "OpenWave"
+msgid "Add band"
+msgstr "밴드 추가"
+
+msgctxt "OpenWave"
+msgid "Frequency"
+msgstr "주파수"
+
+msgctxt "OpenWave"
+msgid "Gain"
+msgstr "게인"
+
+msgctxt "OpenWave"
+msgid "Cutoff"
+msgstr "차단 주파수"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "프리셋"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "프리셋 없음"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "다른 이름으로 저장"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "프리셋 이름"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "저장하지 않은 변경 사항"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "이 프리셋을 불러오면 저장하지 않은 설정이 대체됩니다."
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "버리기"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "사용 중: {}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "복제"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "내보내기"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "이 프리셋을 삭제할까요? 채널의 소리는 그대로입니다."
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "프리셋 목록"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "모두 내보내기"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "저장된 프리셋이 없습니다."

@@ -48,6 +48,7 @@ pub enum FileKind {
     WaveLinkRack,
     OpenWaveBackup,
     StreamDeckProfile,
+    EffectPresets,
 }
 
 pub fn dialog(save: bool, kind: FileKind) -> Result<Option<PathBuf>, String> {
@@ -59,6 +60,9 @@ pub fn dialog(save: bool, kind: FileKind) -> Result<Option<PathBuf>, String> {
         FileKind::Firmware => (w!("Elgato firmware\0*.dfu\0"), w!("dfu")),
         FileKind::VstEffect => (w!("VST effect\0*.vst3;*.dll\0"), w!("vst3")),
         FileKind::OpenWaveBackup => (w!("OpenWave backup\0*.openwave\0"), w!("openwave")),
+        FileKind::EffectPresets => {
+            (w!("OpenWave effect presets\0*.openwave-presets\0"), w!("openwave-presets"))
+        }
         FileKind::StreamDeckProfile => {
             (w!("Stream Deck profile\0*.streamDeckProfile\0"), w!("streamDeckProfile"))
         }

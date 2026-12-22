@@ -380,22 +380,6 @@ msgid "Export rack"
 msgstr "Esporta catena"
 
 msgctxt "OpenWave"
-msgid "High-pass 80 Hz"
-msgstr "Passa-alto 80 Hz"
-
-msgctxt "OpenWave"
-msgid "Low"
-msgstr "Bassi"
-
-msgctxt "OpenWave"
-msgid "Mid"
-msgstr "Medi"
-
-msgctxt "OpenWave"
-msgid "High"
-msgstr "Alti"
-
-msgctxt "OpenWave"
 msgid "Noise Gate"
 msgstr "Noise gate"
 
@@ -500,14 +484,6 @@ msgid "Presence"
 msgstr "Presenza"
 
 msgctxt "OpenWave"
-msgid "3-Band"
-msgstr "3 bande"
-
-msgctxt "OpenWave"
-msgid "3-Band EQ"
-msgstr "EQ a 3 bande"
-
-msgctxt "OpenWave"
 msgid "VST2 folder"
 msgstr "Cartella VST2"
 
@@ -606,3 +582,107 @@ msgstr "Beta"
 msgctxt "OpenWave"
 msgid "Not connected"
 msgstr "Non connesso"
+
+msgctxt "OpenWave"
+msgid "Bands: {}"
+msgstr "Bande: {}"
+
+msgctxt "OpenWave"
+msgid "Equalizer"
+msgstr "Equalizzatore"
+
+msgctxt "OpenWave"
+msgid "High-pass {}"
+msgstr "Passa-alto {}"
+
+msgctxt "OpenWave"
+msgid "Low shelf"
+msgstr "Shelf bassi"
+
+msgctxt "OpenWave"
+msgid "Bell"
+msgstr "Campana"
+
+msgctxt "OpenWave"
+msgid "High shelf"
+msgstr "Shelf alti"
+
+msgctxt "OpenWave"
+msgid "Notch"
+msgstr "Notch"
+
+msgctxt "OpenWave"
+msgid "High-pass"
+msgstr "Passa-alto"
+
+msgctxt "OpenWave"
+msgid "Add band"
+msgstr "Aggiungi banda"
+
+msgctxt "OpenWave"
+msgid "Frequency"
+msgstr "Frequenza"
+
+msgctxt "OpenWave"
+msgid "Gain"
+msgstr "Guadagno"
+
+msgctxt "OpenWave"
+msgid "Cutoff"
+msgstr "Taglio"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "Preset"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "Nessun preset"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "Salva con nome"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "Nome del preset"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "Modifiche non salvate"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "Caricando questo preset si sostituiscono le impostazioni non salvate."
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "Scarta"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "Usato da {}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "Duplica"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "Esporta"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "Eliminare questo preset? I canali mantengono il loro suono."
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "Preset salvati"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "Esporta tutto"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "Nessun preset salvato."

@@ -1,0 +1,151 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { EffectsState, PresetSheet, PresetRow } from "../state.slint";
+import { Panel, Toggle, Button, ButtonKind, Dropdown, Divider } from "../components/basics.slint";
+
+export component PresetBar inherits HorizontalLayout {
+    height: 28px;
+    spacing: 6px;
+    Text { text: @tr("OpenWave" => "Preset"); color: Theme.dim; font-size: Theme.font-small; vertical-alignment: center; }
+    Dropdown {
+        width: 240px;
+        options: EffectsState.preset-names;
+        first-label: @tr("OpenWave" => "No preset");
+        current: EffectsState.preset-index;
+        selected(i) => { EffectsState.preset-pick(i); }
+    }
+    Button { text: @tr("OpenWave" => "Save"); enabled: EffectsState.preset-dirty; clicked => { EffectsState.preset-save(); } }
+    Button { text: @tr("OpenWave" => "Save as"); clicked => { EffectsState.preset-open(PresetSheet.save-as); } }
+    Button { text: @tr("OpenWave" => "Manage"); clicked => { EffectsState.preset-open(PresetSheet.manage); } }
+    Text { horizontal-stretch: 1; text: EffectsState.preset-message; color: Theme.dim; font-size: Theme.font-small; vertical-alignment: center; overflow: elide; }
+}
+
+component PartChoice inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <bool> on: true;
+    spacing: 8px;
+    height: 22px;
+    Toggle { y: 2px; on: root.on; toggled(v) => { root.on = v; } }
+    Text { horizontal-stretch: 1; text: root.label; color: Theme.text; font-size: Theme.font; vertical-alignment: center; }
+}
+
+component SaveAs inherits VerticalLayout {
+    padding: 16px;
+    spacing: 10px;
+    Text { text: @tr("OpenWave" => "Save preset"); color: Theme.text; font-size: Theme.font-xl; font-weight: 600; }
+    name := LineEdit {
+        placeholder-text: @tr("OpenWave" => "Preset name");
+        accepted => { EffectsState.preset-save-as(self.text, gate.on, eq.on, compressor.on); }
+    }
+    init => { name.focus(); }
+    gate := PartChoice { label: @tr("OpenWave" => "Noise Gate"); }
+    eq := PartChoice { label: @tr("OpenWave" => "Equalizer"); }
+    compressor := PartChoice { label: @tr("OpenWave" => "Compressor"); }
+    if EffectsState.preset-message != "": Text { text: EffectsState.preset-message; color: Theme.warn; font-size: Theme.font-small; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 6px;
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: @tr("OpenWave" => "Cancel"); clicked => { EffectsState.preset-close(); } }
+        Button {
+            text: @tr("OpenWave" => "Save");
+            kind: ButtonKind.primary;
+            clicked => { EffectsState.preset-save-as(name.text, gate.on, eq.on, compressor.on); }
+        }
+    }
+}
+
+component Unsaved inherits VerticalLayout {
+    padding: 16px;
+    spacing: 12px;
+    Text { text: @tr("OpenWave" => "Unsaved changes"); color: Theme.text; font-size: Theme.font-xl; font-weight: 600; }
+    Text { text: @tr("OpenWave" => "Loading this preset replaces settings that have not been saved."); color: Theme.dim; font-size: Theme.font; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 6px;
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: @tr("OpenWave" => "Cancel"); clicked => { EffectsState.preset-close(); } }
+        Button { text: @tr("OpenWave" => "Discard"); kind: ButtonKind.danger; clicked => { EffectsState.preset-discard(); } }
+        Button { text: @tr("OpenWave" => "Save"); kind: ButtonKind.primary; clicked => { EffectsState.preset-keep(); } }
+    }
+}
+
+component Row inherits VerticalLayout {
+    in property <PresetRow> preset;
+    in property <int> index;
+    property <int> mode: 0;
+    spacing: 4px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    if root.mode != 1: Text { text: root.preset.name; color: Theme.text; font-size: Theme.font; font-weight: 600; overflow: elide; }
+    if root.mode == 1: LineEdit {
+        text: root.preset.name;
+        accepted => { EffectsState.preset-rename(root.index, self.text); root.mode = 0; }
+        init => { self.focus(); }
+    }
+    Text {
+        text: (root.preset.gate ? @tr("OpenWave" => "Noise Gate") + "  " : "")
+            + (root.preset.eq ? @tr("OpenWave" => "Equalizer") + "  " : "")
+            + (root.preset.compressor ? @tr("OpenWave" => "Compressor") : "");
+        color: Theme.dim;
+        font-size: Theme.font-small;
+        overflow: elide;
+    }
+    if root.preset.used-by != "": Text { text: @tr("OpenWave" => "Used by {}", root.preset.used-by); color: Theme.dim; font-size: Theme.font-small; wrap: word-wrap; }
+    if root.mode == 0: HorizontalLayout {
+        spacing: 6px;
+        Button { text: @tr("OpenWave" => "Rename"); clicked => { root.mode = 1; } }
+        Button { text: @tr("OpenWave" => "Duplicate"); clicked => { EffectsState.preset-duplicate(root.index); } }
+        Button { text: @tr("OpenWave" => "Export"); clicked => { EffectsState.preset-export(root.index); } }
+        Button { text: @tr("OpenWave" => "Delete"); kind: ButtonKind.danger; clicked => { root.mode = 2; } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if root.mode == 1: HorizontalLayout {
+        Button { text: @tr("OpenWave" => "Cancel"); clicked => { root.mode = 0; } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if root.mode == 2: HorizontalLayout {
+        spacing: 6px;
+        Text { text: @tr("OpenWave" => "Delete this preset? Channels keep their sound."); color: Theme.warn; font-size: Theme.font-small; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+        Button { text: @tr("OpenWave" => "Cancel"); clicked => { root.mode = 0; } }
+        Button { text: @tr("OpenWave" => "Delete"); kind: ButtonKind.danger; clicked => { root.mode = 0; EffectsState.preset-delete(root.index); } }
+    }
+    Divider { }
+}
+
+component Manage inherits VerticalLayout {
+    padding: 16px;
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 6px;
+        Text { horizontal-stretch: 1; text: @tr("OpenWave" => "Presets"); color: Theme.text; font-size: Theme.font-xl; font-weight: 600; vertical-alignment: center; }
+        Button { text: @tr("OpenWave" => "Import"); icon: Icons.folder-open; clicked => { EffectsState.preset-import(); } }
+        Button { text: @tr("OpenWave" => "Export all"); enabled: EffectsState.preset-rows.length > 0; clicked => { EffectsState.preset-export(-1); } }
+        Button { text: @tr("OpenWave" => "Close"); clicked => { EffectsState.preset-close(); } }
+    }
+    if EffectsState.preset-message != "": Text { text: EffectsState.preset-message; color: Theme.warn; font-size: Theme.font-small; wrap: word-wrap; }
+    Flickable {
+        vertical-stretch: 1;
+        content-height: list.preferred-height;
+        list := VerticalLayout {
+            alignment: start;
+            if EffectsState.preset-rows.length == 0: Text { text: @tr("OpenWave" => "No presets saved yet."); color: Theme.dim; font-size: Theme.font; }
+            for preset[i] in EffectsState.preset-rows: Row { preset: preset; index: i; }
+        }
+    }
+}
+
+export component PresetDialogs inherits Rectangle {
+    background: Theme.scrim.with-alpha(0.55);
+    TouchArea { }
+    Panel {
+        width: min(parent.width - 40px, 460px);
+        height: EffectsState.preset-sheet == PresetSheet.manage ? parent.height - 48px : min(parent.height - 24px, content.preferred-height);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        content := VerticalLayout {
+            if EffectsState.preset-sheet == PresetSheet.save-as: SaveAs { }
+            if EffectsState.preset-sheet == PresetSheet.unsaved: Unsaved { }
+            if EffectsState.preset-sheet == PresetSheet.manage: Manage { }
+        }
+    }
+}

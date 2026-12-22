@@ -1376,6 +1376,14 @@ impl Mixer {
                 loaded.virtual_mixer = self.config.virtual_mixer.clone();
                 loaded.virtual_channel_mix = self.config.virtual_channel_mix.clone();
                 loaded.virtual_racks = self.config.virtual_racks.clone();
+                loaded.preset_links.retain(|channel, _| !channel.starts_with("virtual:"));
+                loaded.preset_links.extend(
+                    self.config
+                        .preset_links
+                        .iter()
+                        .filter(|(channel, _)| channel.starts_with("virtual:"))
+                        .map(|(channel, &preset)| (channel.clone(), preset)),
+                );
                 loaded.daily_backups = self.config.daily_backups;
                 loaded.capture_slots = Vec::new();
                 self.stop_strip_effects();

@@ -1,0 +1,266 @@
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { EffectsState, EqParam, EqBandRow } from "../state.slint";
+import { Chip, Toggle, Seg, Slider, Button } from "../components/basics.slint";
+
+component EqDot inherits Rectangle {
+    in property <int> slot;
+    in property <string> description;
+    in property <bool> active: true;
+    in property <length> plot-w;
+    in property <length> plot-h;
+    in property <float> pos-x;
+    private property <bool> selected: EffectsState.eq-band == root.slot;
+    private property <bool> wants-focus: EffectsState.eq-focus == root.slot;
+    width: 22px;
+    height: 22px;
+    accessible-role: slider;
+    accessible-label: root.description;
+
+    function take-focus() {
+        if (root.wants-focus) {
+            fs.focus();
+            EffectsState.eq-focus = -2;
+        }
+    }
+    changed wants-focus => { root.take-focus(); }
+    init => { root.take-focus(); }
+
+    private property <length> grabbed-y;
+
+    fs := FocusScope {
+        focus-changed-event => {
+            if (self.has-focus) { EffectsState.eq-band = root.slot; }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) { EffectsState.eq-nudge(root.slot, -1, 0, 0, event.modifiers.shift); return accept; }
+            if (event.text == Key.RightArrow) { EffectsState.eq-nudge(root.slot, 1, 0, 0, event.modifiers.shift); return accept; }
+            if (event.text == Key.UpArrow) { EffectsState.eq-nudge(root.slot, 0, 1, 0, event.modifiers.shift); return accept; }
+            if (event.text == Key.DownArrow) { EffectsState.eq-nudge(root.slot, 0, -1, 0, event.modifiers.shift); return accept; }
+            if (event.text == "[" || event.text == "{") { EffectsState.eq-nudge(root.slot, 0, 0, -1, event.modifiers.shift); return accept; }
+            if (event.text == "]" || event.text == "}") { EffectsState.eq-nudge(root.slot, 0, 0, 1, event.modifiers.shift); return accept; }
+            if (event.text == "0") { EffectsState.eq-reset-gain(root.slot); return accept; }
+            if (event.text == Key.Insert) { EffectsState.eq-add(); return accept; }
+            if (event.text == Key.Delete && root.slot >= 0) { EffectsState.eq-remove(root.slot); return accept; }
+            reject
+        }
+    }
+
+    if fs.has-focus: Rectangle {
+        border-radius: self.width / 2;
+        border-width: 1px;
+        border-color: Theme.text;
+    }
+    Rectangle {
+        width: root.selected ? 14px : 10px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.selected && root.active ? Theme.ok : Theme.recessed;
+        border-width: 2px;
+        border-color: root.active ? Theme.ok : Theme.faint;
+    }
+
+    TouchArea {
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                fs.focus();
+                EffectsState.eq-band = root.slot;
+                root.grabbed-y = root.y + self.mouse-y;
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                let pointer-y = root.y + self.mouse-y;
+                let dy = (pointer-y - root.grabbed-y) / root.plot-h;
+                root.grabbed-y = pointer-y;
+                EffectsState.eq-drag(root.slot,
+                    root.pos-x + (self.mouse-x - self.pressed-x) / root.plot-w,
+                    dy);
+            }
+        }
+        double-clicked => { EffectsState.eq-reset-gain(root.slot); }
+        scroll-event(e) => {
+            if (e.delta-y != 0) {
+                EffectsState.eq-nudge(root.slot, 0, 0, e.delta-y > 0 ? 1 : -1, false);
+            }
+            accept
+        }
+    }
+}
+
+export component EqGraph inherits Rectangle {
+    min-height: 100px;
+    border-radius: Theme.r-control;
+    background: Theme.recessed;
+    clip: true;
+
+    private property <length> plot-x: 38px;
+    private property <length> plot-y: 12px;
+    private property <length> plot-w: max(1px, self.width - 54px);
+    private property <length> plot-h: max(1px, self.height - 34px);
+
+    for line in [
+        { y: 0.1667, label: "+12" },
+        { y: 0.5, label: "0 dB" },
+        { y: 0.8333, label: "−12" },
+    ]: Rectangle {
+        x: 0;
+        y: root.plot-y + root.plot-h * line.y - self.height / 2;
+        height: 14px;
+        Text {
+            x: 8px;
+            text: line.label;
+            color: Theme.faint;
+            font-size: Theme.font-micro;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            x: root.plot-x;
+            width: root.plot-w;
+            height: 1px;
+            background: line.label == "0 dB" ? Theme.line-strong : Theme.line;
+        }
+    }
+    for tick in [
+        { x: 0.1326, label: "50" },
+        { x: 0.2330, label: "100" },
+        { x: 0.3333, label: "200" },
+        { x: 0.4660, label: "500" },
+        { x: 0.5663, label: "1k" },
+        { x: 0.6667, label: "2k" },
+        { x: 0.7993, label: "5k" },
+        { x: 0.8997, label: "10k" },
+    ]: Rectangle {
+        x: root.plot-x + root.plot-w * tick.x - self.width / 2;
+        y: root.plot-y;
+        width: 30px;
+        height: root.height - root.plot-y;
+        Rectangle {
+            y: 0;
+            width: 1px;
+            height: root.plot-h;
+            background: Theme.line;
+        }
+        Text {
+            y: parent.height - 17px;
+            text: tick.label;
+            color: Theme.faint;
+            font-size: Theme.font-micro;
+            horizontal-alignment: center;
+        }
+    }
+
+    Path {
+        x: root.plot-x;
+        y: root.plot-y;
+        width: root.plot-w;
+        height: root.plot-h;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 1000;
+        viewbox-height: 1000;
+        fit: fill;
+        clip: true;
+        stroke: EffectsState.eq-on ? Theme.ok : Theme.faint;
+        stroke-width: 2px;
+        commands: EffectsState.eq-curve;
+    }
+
+    if EffectsState.hpf-on: EqDot {
+        x: root.plot-x + root.plot-w * EffectsState.hpf-x - self.width / 2;
+        y: root.plot-y + root.plot-h * EffectsState.hpf-y - self.height / 2;
+        slot: -1;
+        description: @tr("OpenWave" => "High-pass {}", EffectsState.hpf-label);
+        plot-w: root.plot-w;
+        plot-h: root.plot-h;
+        pos-x: EffectsState.hpf-x;
+    }
+    for band[i] in EffectsState.eq-bands: Rectangle {
+        if band.used: EqDot {
+            x: root.plot-x + root.plot-w * band.x - self.width / 2;
+            y: root.plot-y + root.plot-h * band.y - self.height / 2;
+            slot: i;
+            description: band.freq-label + ", " + band.gain-label;
+            active: band.enabled;
+            plot-w: root.plot-w;
+            plot-h: root.plot-h;
+            pos-x: band.x;
+        }
+    }
+}
+
+component Param inherits VerticalLayout {
+    in property <string> label;
+    in property <string> readout;
+    in property <float> value;
+    in property <bool> bipolar;
+    callback changed(float);
+    horizontal-stretch: 1;
+    spacing: 2px;
+    HorizontalLayout {
+        height: 16px;
+        Text { horizontal-stretch: 1; text: root.label; color: Theme.dim; font-size: Theme.font-small; vertical-alignment: center; }
+        Text { text: root.readout; color: Theme.text; font-size: Theme.font-value; font-weight: 600; vertical-alignment: center; }
+    }
+    Slider { value: root.value; bipolar: root.bipolar; changed(v) => { root.changed(v); } }
+}
+
+export component EqBandControls inherits VerticalLayout {
+    private property <int> slot: EffectsState.eq-band;
+    private property <bool> has-band: root.slot >= 0 && root.slot < EffectsState.eq-bands.length && EffectsState.eq-bands[root.slot].used;
+    private property <EqBandRow> band: root.has-band ? EffectsState.eq-bands[root.slot] : {};
+    vertical-stretch: 0;
+    spacing: 6px;
+
+    HorizontalLayout {
+        height: 26px;
+        spacing: 8px;
+        if root.has-band: Seg {
+            h: 26px;
+            selected: root.band.kind;
+            items: [
+                { text: @tr("OpenWave" => "Low shelf") },
+                { text: @tr("OpenWave" => "Bell") },
+                { text: @tr("OpenWave" => "High shelf") },
+                { text: @tr("OpenWave" => "Notch") },
+            ];
+            picked(i) => { EffectsState.eq-set-kind(root.slot, i); }
+        }
+        if root.has-band: Toggle { y: 4px; on: root.band.enabled; toggled(v) => { EffectsState.eq-set-enabled(root.slot, v); } }
+        if root.slot == -1 && EffectsState.hpf-on: Text { text: @tr("OpenWave" => "High-pass"); color: Theme.text; font-size: Theme.font; font-weight: 600; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: @tr("OpenWave" => "Add band"); icon: Icons.plus; enabled: !EffectsState.eq-full; clicked => { EffectsState.eq-add(); } }
+        Button { text: @tr("OpenWave" => "Remove"); icon: Icons.trash-2; enabled: root.has-band; clicked => { EffectsState.eq-remove(root.slot); } }
+    }
+
+    HorizontalLayout {
+        height: 38px;
+        spacing: 24px;
+        if root.has-band: Param {
+            label: @tr("OpenWave" => "Frequency");
+            readout: root.band.freq-label;
+            value: root.band.x;
+            changed(v) => { EffectsState.eq-set-param(root.slot, EqParam.frequency, v); }
+        }
+        if root.has-band && root.band.kind != 3: Param {
+            label: @tr("OpenWave" => "Gain");
+            readout: root.band.gain-label;
+            value: root.band.gain;
+            bipolar: true;
+            changed(v) => { EffectsState.eq-set-param(root.slot, EqParam.gain, v); }
+        }
+        if root.has-band: Param {
+            label: "Q";
+            readout: root.band.q-label;
+            value: root.band.q;
+            changed(v) => { EffectsState.eq-set-param(root.slot, EqParam.q, v); }
+        }
+        if root.slot == -1 && EffectsState.hpf-on: Param {
+            label: @tr("OpenWave" => "Cutoff");
+            readout: EffectsState.hpf-label;
+            value: EffectsState.hpf-position;
+            changed(v) => { EffectsState.eq-set-param(-1, EqParam.frequency, v); }
+        }
+    }
+}
