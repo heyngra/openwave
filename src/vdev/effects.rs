@@ -48,7 +48,7 @@ impl Buffer {
     }
 
     pub fn render(&mut self, shared: &Shared, samples: &[[f32; 2]]) -> bool {
-        let Ok(mut processor) = shared.try_lock() else {
+        let Some(mut processor) = openwave::realtime::lock_briefly(shared) else {
             self.reset();
             return false;
         };
@@ -148,11 +148,13 @@ impl Host {
                             }
                             let voice = strength.map(|v| Box::new(SpeechEnhancer::new(rate, v)));
                             let mut pending = pending.unwrap();
-                            {
+                            // Freeing the old model takes too long to do under the audio lock.
+                            let retired = {
                                 let mut processor = audio.lock().unwrap();
                                 pending.install_audio(&mut processor.rack);
-                                processor.voice = voice;
-                            }
+                                std::mem::replace(&mut processor.voice, voice)
+                            };
+                            drop(retired);
                             pending.finish(rack);
                             return Ok(());
                         }

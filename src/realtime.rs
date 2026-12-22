@@ -1,5 +1,6 @@
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::{
@@ -43,6 +44,24 @@ fn disable_power_throttling(process: HANDLE) {
         if result.is_ok() {
             break;
         }
+    }
+}
+
+/// Locks a mutex that other threads only hold for a moment, without ever blocking an audio
+/// callback for long. Skipping a block over a tiny overlap would be audible.
+pub fn lock_briefly<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    const LIMIT: Duration = Duration::from_micros(100);
+    let mut started = None;
+    loop {
+        match mutex.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(_)) => return None,
+            Err(TryLockError::WouldBlock) => {}
+        }
+        if started.get_or_insert_with(Instant::now).elapsed() >= LIMIT {
+            return None;
+        }
+        std::hint::spin_loop();
     }
 }
 
@@ -144,7 +163,18 @@ impl Drop for HighResTimer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+
+    #[test]
+    fn brief_lock_waits_out_an_overlap_but_never_a_long_hold() {
+        let mutex = Mutex::new(1);
+        assert_eq!(lock_briefly(&mutex).as_deref(), Some(&1));
+        let held = mutex.lock().unwrap();
+        let started = Instant::now();
+        assert!(lock_briefly(&mutex).is_none());
+        assert!(started.elapsed() >= Duration::from_micros(100));
+        drop(held);
+        assert!(lock_briefly(&mutex).is_some());
+    }
 
     #[test]
     fn mmcss_audio_thread_guard_registers_and_reverts_cleanly() {
