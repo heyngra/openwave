@@ -163,7 +163,6 @@ try {
         } finally {
             Remove-Item -LiteralPath $licenseRtf -ErrorAction SilentlyContinue
         }
-        Copy-Item -LiteralPath $msi -Destination $stage
         $artifacts += $msi
     }
     $zip = Join-Path $release "$name-portable.zip"

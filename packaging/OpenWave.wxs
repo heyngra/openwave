@@ -46,6 +46,9 @@
             <File Source="$(Payload)\OpenWave.streamDeckPlugin" />
             <File Source="$(Payload)\LICENSE" />
             <File Source="$(Payload)\THIRD-PARTY-NOTICES.txt" />
+            <RemoveRegistryValue Root="HKCU"
+                                 Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                                 Name="OpenWave" />
             <RemoveFolder Id="RemoveOpenWaveFolder" On="uninstall" />
           </Component>
           <Component Id="VirtualDeviceService" Guid="436DB94B-F09D-4FA5-908F-8B1FA455BABA" Bitness="always64">
@@ -68,7 +71,6 @@
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder" />
-    <StandardDirectory Id="System64Folder" />
 
     <SetProperty Id="OpenWaveSetupSource" Value="[OriginalDatabase]" After="InstallInitialize"
                  Sequence="execute" Condition="NOT Installed" />
@@ -80,17 +82,10 @@
                   Impersonate="yes"
                   Return="asyncNoWait" />
 
-    <CustomAction Id="RemoveRunAtSignIn"
-                  Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]reg.exe&quot; delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v &quot;OpenWave&quot; /f"
-                  Execute="deferred"
-                  Impersonate="yes"
-                  Return="ignore" />
-
     <InstallExecuteSequence>
-      <Custom Action="RemoveRunAtSignIn"
-              Before="InstallFinalize"
-              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="LaunchOpenWave"
+              After="InstallFinalize"
+              Condition="LAUNCHOPENWAVE=&quot;1&quot; AND NOT REMOVE=&quot;ALL&quot;" />
     </InstallExecuteSequence>
 
     <Feature Id="OpenWave" Title="OpenWave" Level="1">

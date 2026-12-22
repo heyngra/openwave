@@ -295,10 +295,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => {}
     }
 
+    let extra_args: Vec<String> = args.filter_map(|arg| arg.into_string().ok()).collect();
+    let after_update =
+        mode == Some("--after-update") || extra_args.iter().any(|arg| arg == "--after-update");
+
     let _instance = if screenshot_dir.is_some() {
         None
     } else {
-        match tray::MixerInstance::open()? {
+        let wait = if after_update { Duration::from_secs(5) } else { Duration::ZERO };
+        match tray::MixerInstance::open_with_wait(wait)? {
             Some(instance) => Some(instance),
             None => {
                 if initial_import.is_some() {
@@ -312,7 +317,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let extra_args: Vec<String> = args.filter_map(|arg| arg.into_string().ok()).collect();
+    updater::cleanup_after_update();
+
     let start_hidden =
         mode == Some("--start-hidden") || extra_args.iter().any(|arg| arg == "--start-hidden");
     let experimental_stream_deck = mode == Some("--experimental-stream-deck")
