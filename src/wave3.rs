@@ -212,6 +212,12 @@ impl Settings {
         DeviceModel::from_instance_id(&self.instance_id).unwrap_or(DeviceModel::Wave3Mk1)
     }
 
+    pub fn has_mic_controls(&self) -> bool {
+        self.supports_wave3_uac_controls()
+            || self.model().control_bytes().is_some()
+            || self.wave_fx.is_some()
+    }
+
     pub fn supports_wave3_uac_controls(&self) -> bool {
         self.model().supports_wave3_uac_controls()
     }
@@ -440,6 +446,19 @@ pub struct BusReport {
 }
 
 impl Report {
+    /// Whether the Elgato driver is out of the picture, so OpenWave has to mix and process itself.
+    /// A brief read error doesn't count while the driver's routes are still in place.
+    pub fn needs_software_mix(&self) -> bool {
+        match &self.settings {
+            Ok(settings) => settings.wave_fx.is_some(),
+            Err(_) => {
+                self.direct_headphones.is_none()
+                    && self.buses.iter().all(|bus| !bus.enabled)
+                    && self.racks.iter().all(Vec::is_empty)
+            }
+        }
+    }
+
     pub fn bus(&self, bus: Bus) -> &BusReport {
         &self.buses[bus as usize]
     }

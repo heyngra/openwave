@@ -12,7 +12,8 @@ use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
 use windows::Win32::Media::Audio::{
-    DEVICE_STATE, DEVICE_STATEMASK_ALL, IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
+    DEVICE_STATE, DEVICE_STATE_DISABLED, DEVICE_STATEMASK_ALL, IMMDeviceEnumerator,
+    MMDeviceEnumerator, eCapture, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PVCHF_DEFAULT, PropVariantChangeType,
@@ -152,6 +153,31 @@ pub fn channel_name(device: &Device) -> Option<&'static str> {
     channel_name_from_ks_path(&ks_path(device)?)
 }
 
+static PRIMARY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Records the Elgato device the audio engine reads, so app routing targets the same one.
+pub(crate) fn set_primary(instance: Option<&str>) {
+    *PRIMARY.lock().unwrap_or_else(|e| e.into_inner()) = instance.map(str::to_owned);
+}
+
+pub(crate) type Rank = (bool, u8, String);
+
+/// Orders devices that expose the same channel. The lowest rank wins.
+pub(crate) fn instance_rank(instance: &str) -> Rank {
+    let primary = PRIMARY.lock().unwrap_or_else(|e| e.into_inner());
+    let priority = crate::wave3::DeviceModel::from_instance_id(instance)
+        .map_or(u8::MAX, |model| model.selection_priority());
+    (
+        !primary.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(instance)),
+        priority,
+        instance.to_ascii_uppercase(),
+    )
+}
+
+pub(crate) fn device_rank(device: &Device) -> Option<Rank> {
+    Some(instance_rank(&wave_instance(&ks_path(device)?)?))
+}
+
 pub(crate) fn wave_instance(path: &str) -> Option<String> {
     let path = path.to_ascii_uppercase();
     let (device, rest) = path.split_once("&KS#")?;
@@ -172,26 +198,36 @@ pub fn virtual_serial(device: &Device) -> Option<String> {
 }
 
 pub(crate) fn virtual_serial_from_id(endpoint: &str) -> Option<String> {
+    let prefix = format!("usb\\{}\\", openwave::vdev::USB_VID_PID);
+    find_ancestor(endpoint, |path| {
+        let path = path.to_ascii_lowercase();
+        let serial = path.strip_prefix(&prefix)?;
+        openwave::vdev::valid_virtual_id(serial).then(|| serial.to_owned())
+    })
+}
+
+/// Whether a capture endpoint belongs to a Wave FX microphone, which uses the Windows class driver.
+pub(crate) fn is_wave_fx_endpoint(endpoint: &str) -> bool {
+    find_ancestor(endpoint, |path| {
+        crate::wave3::DeviceModel::from_instance_id(path).filter(|model| model.is_wave_fx())
+    })
+    .is_some()
+}
+
+fn find_ancestor<T>(endpoint: &str, matches: impl Fn(&str) -> Option<T>) -> Option<T> {
     let id = HSTRING::from(format!("SWD\\MMDEVAPI\\{endpoint}"));
     let mut node = 0;
     if unsafe { CM_Locate_DevNodeW(&mut node, &id, CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
         return None;
     }
-    let prefix = format!("usb\\{}\\", openwave::vdev::USB_VID_PID);
     for _ in 0..12 {
         let mut path = [0; 200];
         if unsafe { CM_Get_Device_IDW(node, &mut path, 0) } != CR_SUCCESS {
             return None;
         }
         let len = path.iter().position(|&unit| unit == 0)?;
-        if len == prefix.len() + 36 {
-            let mut path = String::from_utf16_lossy(&path[..len]);
-            path.make_ascii_lowercase();
-            if let Some(serial) = path.strip_prefix(&prefix)
-                && openwave::vdev::valid_virtual_id(serial)
-            {
-                return Some(serial.to_owned());
-            }
+        if let Some(found) = matches(&String::from_utf16_lossy(&path[..len])) {
+            return Some(found);
         }
         let mut parent = 0;
         if unsafe { CM_Get_Parent(&mut parent, node, 0) } != CR_SUCCESS {
@@ -219,7 +255,34 @@ fn virtual_endpoint(
         .ok_or_else(|| format!("Windows audio endpoint for {} is unavailable", spec.name))
 }
 
+/// Whether the user turned this device's endpoint off in Windows Sound settings.
+fn virtual_endpoint_disabled(spec: &openwave::vdev::VirtualDeviceSpec) -> bool {
+    let flow = match spec.direction {
+        openwave::vdev::VirtualDirection::Input => eRender,
+        openwave::vdev::VirtualDirection::Output => eCapture,
+    };
+    let Ok(devices) = (unsafe {
+        CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            .and_then(|enumerator| enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_DISABLED))
+    }) else {
+        return false;
+    };
+    let count = unsafe { devices.GetCount() }.unwrap_or_default();
+    (0..count)
+        .filter_map(|index| unsafe { devices.Item(index) }.ok())
+        .filter_map(|device| Device::from_immdevice(device).ok())
+        .any(|device| virtual_serial(&device).as_deref() == Some(&spec.id))
+}
+
 pub fn wait_virtual_endpoint(spec: &openwave::vdev::VirtualDeviceSpec) -> Result<Device, String> {
+    wait_virtual_attachment(spec)?
+        .ok_or_else(|| format!("{} is turned off in Windows Sound settings", spec.name))
+}
+
+/// Waits for a new device's endpoint. Returns `None` if the endpoint exists but is disabled.
+pub fn wait_virtual_attachment(
+    spec: &openwave::vdev::VirtualDeviceSpec,
+) -> Result<Option<Device>, String> {
     let deadline = Instant::now() + Duration::from_secs(8);
     let (wake, changes) = mpsc::sync_channel(1);
     let mut callbacks = DeviceEventCallbacks::new();
@@ -236,9 +299,17 @@ pub fn wait_virtual_endpoint(spec: &openwave::vdev::VirtualDeviceSpec) -> Result
     let enumerator = DeviceEnumerator::new().ok();
     let _registration =
         enumerator.as_ref().and_then(|e| e.register_notification_callback(callbacks).ok());
-    wait_for_endpoint(changes, deadline, || match &enumerator {
-        Some(e) => virtual_endpoint(e, spec),
-        None => virtual_endpoint(&DeviceEnumerator::new().map_err(|err| err.to_string())?, spec),
+    wait_for_endpoint(changes, deadline, || {
+        let found = match &enumerator {
+            Some(e) => virtual_endpoint(e, spec),
+            None => {
+                virtual_endpoint(&DeviceEnumerator::new().map_err(|err| err.to_string())?, spec)
+            }
+        };
+        match found {
+            Err(_) if virtual_endpoint_disabled(spec) => Ok(None),
+            found => found.map(Some),
+        }
     })
 }
 
@@ -316,6 +387,8 @@ fn render_channels() -> Result<RenderChannels, String> {
             .map_err(|error| error.to_string())?;
     let count = unsafe { devices.GetCount() }.map_err(|error| error.to_string())?;
     let mut result = std::array::from_fn(|_| None);
+    let mut ranks: [Option<Rank>; crate::driver_mix::CHANNELS.len()] =
+        std::array::from_fn(|_| None);
     for index in 0..count {
         let Ok(device) = (unsafe { devices.Item(index) }) else {
             continue;
@@ -337,6 +410,11 @@ fn render_channels() -> Result<RenderChannels, String> {
             Ok(DeviceState::Disabled) => false,
             _ => continue,
         };
+        let rank = device_rank(&device);
+        if result[channel].is_some() && rank >= ranks[channel] {
+            continue;
+        }
+        ranks[channel] = rank;
         result[channel] = Some((device, Endpoint { label, visible }));
     }
     Ok(result)

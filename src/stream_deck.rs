@@ -985,10 +985,8 @@ impl super::Mixer {
                 available,
                 enabled: self.config.strips[index].effects_enabled,
                 rack: self
-                    .device
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|report| &report.racks[index])
+                    .strip_effects(index)
+                    .iter()
                     .map(|effect| (effect.id, effect.enabled))
                     .collect(),
                 speech: index == 0 && self.config.speech_enabled,
@@ -1110,8 +1108,7 @@ impl super::Mixer {
                     let monitor = deck_level(strip.monitor);
                     let stream = deck_level(strip.stream);
                     let microphone = mic.filter(|_| name == "Mic In");
-                    let mut filters: Vec<_> = self.device.as_ref().into_iter()
-                        .flat_map(|report| &report.racks[index])
+                    let mut filters: Vec<_> = self.strip_effects(index).iter()
                         .map(|effect| json!({"filterID": effect.legacy_id.clone().unwrap_or_else(|| effect.id.to_string()), "name": effect.name, "isActive": effect.enabled, "pluginID": effect.name}))
                         .collect();
                     if microphone.is_some() {
@@ -1158,19 +1155,15 @@ impl super::Mixer {
                     apply_speech(&self.hardware, &self.config);
                 } else {
                     let id = self
-                        .device
-                        .as_ref()
-                        .and_then(|report| {
-                            report.racks[channel].iter().find(|effect| {
-                                effect.legacy_id.as_deref() == Some(id)
-                                    || id.parse::<u64>() == Ok(effect.id)
-                            })
+                        .strip_effects(channel)
+                        .iter()
+                        .find(|effect| {
+                            effect.legacy_id.as_deref() == Some(id)
+                                || id.parse::<u64>() == Ok(effect.id)
                         })
                         .map(|effect| effect.id)
                         .ok_or(BAD_PARAMS)?;
-                    let _ = self
-                        .hardware
-                        .send(wave3::Control::Rack(channel, RackCommand::SetEnabled(id, enabled)));
+                    let _ = self.strip_rack(channel, RackCommand::SetEnabled(id, enabled));
                 }
                 Ok(Value::Null)
             }
@@ -1366,7 +1359,7 @@ impl super::Mixer {
                     available: self
                         .virtual_graph
                         .as_ref()
-                        .is_some_and(|graph| graph.pcm.iter().any(|(key, _)| key == id)),
+                        .is_some_and(|graph| graph.is_attached(id)),
                     levels: mix.levels,
                     bypass: mix.dsp.bypass,
                 }
@@ -1637,7 +1630,7 @@ impl super::Mixer {
                         "isClipGuardOn": mic_state.clipguard,
                         "isLowCutOn": mic_state.low_cut,
                         "isGainLocked": mic_state.gain_lock,
-                        "supportsHardwareControls": settings.supports_wave3_uac_controls() || settings.model().control_bytes().is_some() || settings.wave_fx.is_some(),
+                        "supportsHardwareControls": settings.has_mic_controls(),
                     })]
                 });
                 Ok(json!({ "inputDevices": devices }))

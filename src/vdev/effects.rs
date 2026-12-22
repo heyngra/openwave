@@ -3,7 +3,7 @@ use crate::driver_mix::Bus;
 use crate::effect_rack::{Rack, RackAudio};
 use crate::plugins::{EffectInfo, EffectValidator, RackCommand, SavedEffect};
 use crate::speech::SpeechEnhancer;
-use crate::{Mixer, audio};
+use crate::{Mixer, audio, driver_mix};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,14 @@ pub type Shared = Arc<Mutex<Processor>>;
 pub struct Processor {
     rack: RackAudio,
     voice: Option<Box<SpeechEnhancer>>,
+}
+
+#[cfg(test)]
+pub(crate) fn voice_host(rate: usize, strength: f32) -> Host {
+    let host = Host::start(rate, Vec::new()).unwrap();
+    host.tx.send(Command::Voice(Some(strength))).unwrap();
+    assert!(matches!(host.rx.recv_timeout(Duration::from_secs(20)), Ok(Report::Active(_))));
+    host
 }
 
 pub struct Buffer {
@@ -213,6 +221,14 @@ impl Mixer {
         if self.virtual_hosts.contains_key(id) {
             return Ok(());
         }
+        if let Some(channel) = driver_mix::channel(id) {
+            let host = Host::start(self.sample_rate, self.config.strips[channel].rack.clone())?;
+            self.controls
+                .send(audio::Control::StripEffects(channel, Some(host.shared.clone())))
+                .map_err(|_| "Audio worker is offline")?;
+            self.virtual_hosts.insert(id.to_owned(), host);
+            return Ok(());
+        }
         let graph = self.virtual_graph.as_mut().ok_or("Virtual mixer is offline")?;
         if !graph.pcm.iter().any(|(key, _)| key == id) {
             return Err("Virtual channel is offline".into());
@@ -249,20 +265,56 @@ impl Mixer {
         host.tx.send(Command::Rack(command)).map_err(|_| "Virtual rack disconnected".into())
     }
 
+    /// Stops OpenWave's own effects on built-in channels.
+    pub(crate) fn stop_strip_effects(&mut self) {
+        for (channel, name) in driver_mix::CHANNELS.iter().enumerate() {
+            if self.virtual_hosts.remove(*name).is_some() {
+                let _ = self.controls.send(audio::Control::StripEffects(channel, None));
+            }
+        }
+    }
+
+    fn sync_strip_hosts(&mut self) {
+        for (channel, name) in driver_mix::CHANNELS.iter().enumerate() {
+            let software = self.software_effects(channel);
+            if self
+                .virtual_hosts
+                .get(*name)
+                .is_some_and(|host| !software || host.rate != self.sample_rate)
+            {
+                self.virtual_hosts.remove(*name);
+                let _ = self.controls.send(audio::Control::StripEffects(channel, None));
+            }
+            let wanted = !self.config.strips[channel].rack.is_empty()
+                || (channel == 0 && self.config.speech_enabled);
+            if software
+                && wanted
+                && !self.virtual_hosts.contains_key(*name)
+                && let Err(error) = self.ensure_virtual_host(name)
+            {
+                self.plugin_install_status = Some(Err(error));
+            }
+        }
+    }
+
     pub(crate) fn sync_virtual_effects(&mut self) {
-        let Some(graph) = &self.virtual_graph else { return };
+        if self.snapshot.is_some() && self.device.is_some() {
+            self.sync_strip_hosts();
+        }
+        let graph = self.virtual_graph.as_ref();
+        let attached =
+            |id: &str| graph.is_some_and(|graph| graph.pcm.iter().any(|(key, _)| key == id));
         self.virtual_hosts.retain(|id, host| {
-            host.rate == self.sample_rate && graph.pcm.iter().any(|(key, _)| key == id)
+            driver_mix::channel(id).is_some() || (host.rate == self.sample_rate && attached(id))
         });
         let needed = graph
-            .config
-            .devices
-            .iter()
+            .into_iter()
+            .flat_map(|graph| &graph.config.devices)
             .filter(|d| d.spec.direction == openwave::vdev::VirtualDirection::Input)
             .map(|d| &d.spec.id)
             .filter(|id| {
                 !self.virtual_hosts.contains_key(*id)
-                    && graph.pcm.iter().any(|(key, _)| key == *id)
+                    && attached(id)
                     && (self.config.virtual_racks.get(*id).is_some_and(|r| !r.is_empty())
                         || self
                             .config
@@ -278,12 +330,17 @@ impl Mixer {
             }
         }
         for (id, host) in &mut self.virtual_hosts {
-            let voice = self
-                .config
-                .virtual_channel_mix
-                .get(id)
-                .filter(|mix| mix.voice_enabled && !mix.dsp.bypass)
-                .map(|mix| crate::speech::sanitize_strength(mix.voice_strength));
+            let strip = driver_mix::channel(id);
+            let voice = if let Some(channel) = strip {
+                (channel == 0 && self.config.speech_enabled)
+                    .then(|| crate::speech::sanitize_strength(self.config.speech_strength))
+            } else {
+                self.config
+                    .virtual_channel_mix
+                    .get(id)
+                    .filter(|mix| mix.voice_enabled && !mix.dsp.bypass)
+                    .map(|mix| crate::speech::sanitize_strength(mix.voice_strength))
+            };
             if host.voice != voice {
                 let _ = host.tx.send(Command::Voice(voice));
                 host.voice = voice;
@@ -292,7 +349,11 @@ impl Mixer {
                 match result {
                     Report::Active(info) => {
                         host.info = info;
-                        self.config.virtual_racks.insert(id.clone(), host.saved());
+                        if let Some(channel) = strip {
+                            self.config.strips[channel].rack = host.saved();
+                        } else {
+                            self.config.virtual_racks.insert(id.clone(), host.saved());
+                        }
                     }
                     Report::Unavailable(effect, reason) => {
                         host.unavailable.push(effect);

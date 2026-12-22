@@ -176,6 +176,7 @@ struct UiModels {
     apps_dirty: bool,
     displayed_latency: Option<audio::Latency>,
     last_banner_err: Option<String>,
+    playback_problem: Option<(String, Instant)>,
     toast_until: Option<Instant>,
     ch_meters: [StereoMeter; driver_mix::CHANNELS.len()],
     mix_meters: [[f32; 2]; 2],
@@ -264,6 +265,7 @@ impl UiModels {
             apps_dirty: true,
             displayed_latency: None,
             last_banner_err: None,
+            playback_problem: None,
             toast_until: None,
             ch_meters: [StereoMeter::default(); driver_mix::CHANNELS.len()],
             mix_meters: [[0.0; 2]; 2],
@@ -1656,7 +1658,9 @@ fn wire_apps_callbacks(
         row.column = target_col;
         md.apps.set_row_data(index, row);
         md.last_apps_refresh = Some(Instant::now());
-        crate::app_routing::Update::route(&mut m.borrow_mut().routing_update, (app, dest));
+        let mut m = m.borrow_mut();
+        m.follow_manual_route(&app.exe_path().to_string_lossy(), dest.as_deref());
+        crate::app_routing::Update::route(&mut m.routing_update, (app, dest));
     });
 
     let m = mixer.clone();
@@ -2297,7 +2301,7 @@ fn sync_ui(
         }
 
         let builtin_on = strip.builtin_dsp.is_active();
-        let vst_on = m.device.as_ref().is_some_and(|rep| rep.racks[idx].iter().any(|e| e.enabled));
+        let vst_on = m.strip_effects(idx).iter().any(|e| e.enabled);
 
         let (apps, extra_apps) =
             models.channel_apps[idx].sync(raw_name, &source, icons_changed, icon_cache);
@@ -2381,10 +2385,7 @@ fn sync_ui(
                 || mix.voice_enabled
                 || m.virtual_hosts.get(id).is_some_and(|host| host.info.iter().any(|e| e.enabled)),
             hidden: mix.hidden,
-            available: m
-                .virtual_graph
-                .as_ref()
-                .is_some_and(|graph| graph.pcm.iter().any(|(active, _)| active == id)),
+            available: m.virtual_graph.as_ref().is_some_and(|graph| graph.is_attached(id)),
             show_in_windows: true,
             stream_available: true,
             apps,
@@ -2408,7 +2409,14 @@ fn sync_ui(
     };
     ms.set_hidden_count(hidden_count);
     models.outputs.sync(levels.map(|l| &l.outputs), |ep| &ep.label);
-    let output_index = |id: Option<&str>| id.map_or(0, |id| models.outputs.index(|ep| ep.id == id));
+    // -1 marks a chosen device that is not connected.
+    let output_index = |id: Option<&str>| match id {
+        None | Some(audio::WINDOWS_DEFAULT) => 0,
+        Some(id) => match models.outputs.index(|ep| ep.matches(id)) {
+            0 if levels.is_some() => -1,
+            index => index,
+        },
+    };
     if page == Page::Mixer && ms.get_matrix() {
         let config = &m.config.virtual_mixer;
         let mixes = config
@@ -2462,7 +2470,14 @@ fn sync_ui(
             ui.set_sheet_open(false);
         }
     }
-    ms.set_monitor_output_index(output_index(m.config.monitor_output.as_deref()));
+    let monitor_output = m.config.monitor_output.as_deref();
+    let automatic = monitor_output.is_none_or(|id| id == audio::AUTOMATIC_OUTPUT);
+    let monitor_index = if automatic {
+        output_index(levels.and_then(|l| l.selected_output.as_deref()))
+    } else {
+        output_index(monitor_output)
+    };
+    ms.set_monitor_output_index(monitor_index);
     ms.set_stream_output_index(output_index(m.config.stream_output.as_deref()));
     publish_master(&ms, Bus::Monitor, &m.config);
     publish_master(&ms, Bus::Stream, &m.config);
@@ -2559,6 +2574,20 @@ fn sync_ui(
     });
     ui.set_double_monitoring(double_monitoring);
 
+    let problem = levels.and_then(|levels| playback_problem(&m.config, levels, monitor_index));
+    // Devices reopen after most changes, so only report a problem that lasts.
+    let problem = match (problem, models.playback_problem.take()) {
+        (Some(new), Some((old, since))) if new == old => {
+            models.playback_problem = Some((old, since));
+            (since.elapsed() >= Duration::from_secs(2)).then_some(new)
+        }
+        (Some(new), _) => {
+            models.playback_problem = Some((new, Instant::now()));
+            None
+        }
+        (None, _) => None,
+    };
+
     let banner_err: Option<String> = m
         .deck_error
         .clone()
@@ -2568,6 +2597,7 @@ fn sync_ui(
             m.device.as_ref().and_then(|rep| rep.rack_errors.iter().flatten().next().cloned())
         })
         .or_else(|| m.device.as_ref().and_then(|rep| rep.processing_error.clone()))
+        .or(problem)
         .or_else(|| levels.and_then(|l| l.sound_check_error.clone()))
         .or_else(|| levels.and_then(|l| l.endpoint_error.as_ref()).map(|(_, err)| err.clone()))
         .or_else(|| m.config.import_effect_issues.first().cloned());
@@ -2591,6 +2621,44 @@ fn sync_ui(
         models.toast_until = None;
         ui.set_toast_visible(false);
     }
+}
+
+/// Explains why something the user turned on is not playing or being captured.
+fn playback_problem(
+    config: &config::MixerConfig,
+    levels: &audio::Levels,
+    monitor_index: i32,
+) -> Option<String> {
+    use audio::MonitorStatus::Unavailable;
+    if config.listen
+        && let Unavailable(error) = &levels.monitor
+    {
+        return Some(if monitor_index < 0 && !config.monitor_fallback {
+            "Monitor has no sound. The selected playback device is not connected.".into()
+        } else {
+            format!("Monitor has no sound. {error}")
+        });
+    }
+    if config.stream_output.is_some()
+        && let Unavailable(error) = &levels.stream_playback
+    {
+        return Some(format!("Stream output has no sound. {error}"));
+    }
+    if let Some(error) = &levels.custom_playback_error {
+        return Some(format!("A mix output has no sound. {error}"));
+    }
+    if config.gain_lock
+        && let Unavailable(error) = &levels.gain_lock
+    {
+        return Some(format!("Gain Lock is not active. {error}"));
+    }
+    levels.external_status.iter().enumerate().find_map(|(index, status)| {
+        let Unavailable(error) = status else { return None };
+        levels.wave_endpoints.get(index)?.as_ref()?;
+        config.strips[index].external_input.as_ref()?;
+        let name = config.strips[index].alias.as_deref().unwrap_or(driver_mix::CHANNELS[index]);
+        Some(format!("{name} is not receiving its capture device. {error}"))
+    })
 }
 
 fn sync_hardware(mic: &MicState<'_>, m: &Mixer, page: Page) {
@@ -2663,11 +2731,7 @@ fn sync_microphone(mic: &MicState<'_>, m: &Mixer, models: &mut UiModels, dev_nam
     let rate_khz = m.sample_rate / 1000;
     let levels = m.audio_levels();
     mic.set_device_name(SharedString::from(dev_name));
-    mic.set_hardware_available(dev_settings.is_some_and(|s| {
-        s.supports_wave3_uac_controls()
-            || s.model().control_bytes().is_some()
-            || s.wave_fx.is_some()
-    }));
+    mic.set_hardware_available(dev_settings.is_some_and(wave3::Settings::has_mic_controls));
     mic.set_wave3_controls(dev_settings.is_some_and(|s| s.supports_wave3_uac_controls()));
     mic.set_wave_fx(dev_settings.is_some_and(|s| s.wave_fx.is_some()));
     mic.set_wave_pro(dev_settings.is_some_and(|s| s.model() == wave3::DeviceModel::WaveXlrPro));

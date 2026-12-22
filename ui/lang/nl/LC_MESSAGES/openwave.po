@@ -602,3 +602,7 @@ msgstr "Releasekandidaat"
 msgctxt "OpenWave"
 msgid "Beta"
 msgstr "Bèta"
+
+msgctxt "OpenWave"
+msgid "Not connected"
+msgstr "Niet verbonden"

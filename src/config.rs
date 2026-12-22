@@ -132,6 +132,20 @@ pub struct Settings {
     pub keep_kernel_mix_on_quit: bool,
     #[serde(default)]
     pub hidden_channels: [bool; CHANNELS.len()],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capture_slots: Vec<CaptureSlot>,
+    /// Whether the strips currently hold the mutes used without the Elgato driver.
+    #[serde(default)]
+    universal_mutes: bool,
+}
+
+/// The channel an extra microphone uses when there is no Elgato driver.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct CaptureSlot {
+    pub device: String,
+    pub channel: usize,
+    /// Monitor and Stream mutes for the mode that is not active.
+    parked: [bool; 2],
 }
 
 fn default_true() -> bool {
@@ -214,6 +228,8 @@ impl Default for Settings {
             ui_hide_on_close: true,
             keep_kernel_mix_on_quit: false,
             hidden_channels: [false; CHANNELS.len()],
+            capture_slots: Vec::new(),
+            universal_mutes: false,
         }
     }
 }
@@ -223,7 +239,38 @@ pub fn config_path() -> Option<PathBuf> {
 }
 
 pub fn load_persisted() -> MixerConfig {
-    config_path().as_deref().and_then(MixerConfig::load).unwrap_or_default()
+    config_path().as_deref().map(load_or_recover).unwrap_or_default()
+}
+
+/// Loads the settings. An unreadable file is copied aside before anything can overwrite it, and
+/// the settings from the last successful start are used in its place.
+fn load_or_recover(path: &Path) -> MixerConfig {
+    let backup = path.with_extension("json.bak");
+    if let Some(config) = MixerConfig::load(path) {
+        let _ = std::fs::copy(path, &backup);
+        return config;
+    }
+    if !path.exists() {
+        return MixerConfig::default();
+    }
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let kept = path.with_file_name(format!("config.unreadable-{seconds}.json"));
+    let copied = std::fs::copy(path, &kept).is_ok();
+    let previous = MixerConfig::load(&backup);
+    let outcome = if previous.is_some() {
+        "Settings from the last successful start were restored."
+    } else {
+        "OpenWave started with default settings."
+    };
+    let copy = if copied { format!(" A copy is in {}.", kept.display()) } else { String::new() };
+    let mut config = previous.unwrap_or_default();
+    config.saved = None;
+    config
+        .import_effect_issues
+        .push(format!("The settings file could not be read. {outcome}{copy}"));
+    config
 }
 
 impl MixerConfig {
@@ -301,7 +348,68 @@ impl Autosave {
     }
 }
 
+const CAPTURE_SLOT_ORDER: [&str; CHANNELS.len() - 1] =
+    ["Aux 1", "Aux 2", "System", "Game", "Voice Chat", "Music", "Browser", "SFX"];
+
 impl Settings {
+    /// Channels the engine may capture extra microphones on.
+    pub fn active_capture_slots(&self) -> Vec<(String, usize)> {
+        if !self.universal_mutes {
+            return Vec::new();
+        }
+        self.capture_slots.iter().map(|slot| (slot.device.clone(), slot.channel)).collect()
+    }
+
+    /// Matches the strip mutes to the engine's mode and gives new microphones a muted channel.
+    /// Returns whether the engine has to reload.
+    pub fn sync_capture_slots(
+        &mut self,
+        universal: bool,
+        unassigned: &[String],
+        connected: &[crate::audio::AudioEndpoint],
+    ) -> bool {
+        let mut changed = self.universal_mutes != universal;
+        if changed {
+            self.universal_mutes = universal;
+            for slot in &mut self.capture_slots {
+                if let Some(strip) = self.strips.get_mut(slot.channel) {
+                    std::mem::swap(&mut strip.monitor.muted, &mut slot.parked[0]);
+                    std::mem::swap(&mut strip.stream.muted, &mut slot.parked[1]);
+                }
+            }
+        }
+        if !universal {
+            return changed;
+        }
+        for device in unassigned {
+            if self.capture_slots.iter().any(|slot| slot.device == *device) {
+                continue;
+            }
+            let free = CAPTURE_SLOT_ORDER
+                .iter()
+                .filter_map(|name| driver_mix::channel(name))
+                .find(|channel| self.capture_slots.iter().all(|slot| slot.channel != *channel));
+            let (channel, parked) = if let Some(channel) = free {
+                let strip = &self.strips[channel];
+                (channel, [strip.monitor.muted, strip.stream.muted])
+            } else if let Some(index) = self
+                .capture_slots
+                .iter()
+                .position(|slot| connected.iter().all(|input| input.id != slot.device))
+            {
+                let old = self.capture_slots.remove(index);
+                (old.channel, old.parked)
+            } else {
+                break;
+            };
+            self.strips[channel].monitor.muted = true;
+            self.strips[channel].stream.muted = true;
+            self.capture_slots.push(CaptureSlot { device: device.clone(), channel, parked });
+            changed = true;
+        }
+        changed
+    }
+
     pub fn rename_mix(&mut self, bus: Bus, name: &str) {
         let Some(alias) = self.mix_names.get_mut(bus as usize) else { return };
         let name: String = name.trim().chars().filter(|c| !c.is_control()).take(64).collect();
@@ -317,11 +425,16 @@ impl Settings {
             let mut writer = BufWriter::new(File::create(&tmp)?);
             serde_json::to_writer(&mut writer, self)?;
             writer.flush()?;
+            writer.get_ref().sync_all()?;
         }
         std::fs::rename(tmp, path)
     }
 
     pub fn upgrade(&mut self) {
+        let mut used = std::collections::HashSet::new();
+        self.capture_slots.retain(|slot| {
+            (1..CHANNELS.len()).contains(&slot.channel) && used.insert(slot.channel)
+        });
         for (channel, old) in ["Aux 1", "Aux 2"].into_iter().zip(&mut self.aux_inputs) {
             let strip = &mut self.strips[driver_mix::channel(channel).unwrap()];
             let capture = old.take();
@@ -1022,6 +1135,54 @@ mod tests {
         invalid["wave3"]["headphone_db"] = serde_json::json!(12.0);
         std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
         assert!(super::open_backup(&path).is_err());
+    }
+
+    #[test]
+    fn new_microphones_start_muted_and_keep_their_channel() {
+        let input = |id: &str| crate::audio::AudioEndpoint { id: id.into(), label: id.into() };
+        let aux = driver_mix::channel("Aux 1").unwrap();
+        let mut settings = MixerConfig::default().settings;
+        assert!(!settings.sync_capture_slots(false, &[], &[]));
+        assert!(settings.active_capture_slots().is_empty());
+        assert!(settings.sync_capture_slots(true, &["webcam".into()], &[input("webcam")]));
+        assert_eq!(settings.active_capture_slots(), [("webcam".to_owned(), aux)]);
+        assert!(settings.strips[aux].stream.muted && settings.strips[aux].monitor.muted);
+        assert!(!settings.sync_capture_slots(true, &["webcam".into()], &[input("webcam")]));
+
+        settings.strips[aux].stream.muted = false;
+        assert!(settings.sync_capture_slots(false, &[], &[]));
+        assert!(!settings.strips[aux].monitor.muted, "Elgato mode keeps its own mutes");
+        settings.strips[aux].stream.muted = true;
+        assert!(settings.sync_capture_slots(true, &[], &[input("webcam")]));
+        assert!(settings.strips[aux].monitor.muted && !settings.strips[aux].stream.muted);
+
+        let ids: Vec<String> = (0..9).map(|i| format!("mic{i}")).collect();
+        let connected: Vec<_> = ids.iter().map(|id| input(id)).collect();
+        assert!(settings.sync_capture_slots(true, &ids, &connected));
+        assert_eq!(settings.capture_slots.len(), 8);
+        assert!(settings.capture_slots.iter().all(|slot| slot.device != "webcam"));
+        assert!(settings.strips[1..].iter().all(|strip| strip.stream.muted));
+        assert!(!settings.sync_capture_slots(true, &ids[8..], &connected));
+    }
+
+    #[test]
+    fn unreadable_settings_are_kept_and_the_last_good_ones_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        assert!(super::load_or_recover(&path).import_effect_issues.is_empty());
+        let mut config = MixerConfig::default();
+        config.settings.low_cut = true;
+        config.save_if_changed(&path).unwrap();
+        assert!(super::load_or_recover(&path).low_cut);
+        std::fs::write(&path, b"broken").unwrap();
+        let recovered = super::load_or_recover(&path);
+        assert!(recovered.low_cut);
+        assert_eq!(recovered.import_effect_issues.len(), 1);
+        let kept = std::fs::read_dir(dir.path()).unwrap().flatten().any(|entry| {
+            entry.file_name().to_string_lossy().starts_with("config.unreadable-")
+                && std::fs::read(entry.path()).unwrap() == b"broken"
+        });
+        assert!(kept);
     }
 
     #[test]

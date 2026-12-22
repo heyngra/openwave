@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -16,7 +17,8 @@ pub(crate) struct Request {
 }
 
 pub(crate) enum Response {
-    Active(Graph),
+    /// The attached devices, and a message about any that could not be attached.
+    Active(Graph, Option<String>),
     RestartRequired(Config, Option<String>),
 }
 
@@ -55,6 +57,7 @@ impl Controller {
                     let mut backend = None;
                     let mut defaults = None;
                     let mut pcm = Vec::new();
+                    let mut unattached = HashSet::new();
                     for request in requests {
                         if let Some(defaults) = &mut defaults {
                             crate::vdev_failsafe::PlaybackDefaults::set_restore(
@@ -66,12 +69,10 @@ impl Controller {
                             let config = request.config;
                             config.validate()?;
                             if config.devices.is_empty() && backend.is_none() {
-                                return Ok(Response::Active(Graph {
-                                    config,
-                                    pcm: Vec::new(),
-                                    effects: Default::default(),
-                                    channel_mix: Default::default(),
-                                }));
+                                return Ok(Response::Active(
+                                    Graph { config, ..Default::default() },
+                                    None,
+                                ));
                             }
                             let mut restart_requested = false;
                             if backend.is_none() {
@@ -101,8 +102,14 @@ impl Controller {
                             let started = backend
                                 .as_mut()
                                 .ok_or("Virtual audio device backend unavailable")?;
-                            match apply(started, &mut pcm, &config, restart_requested) {
-                                Ok(()) => {}
+                            let warning = match apply(
+                                started,
+                                &mut pcm,
+                                &mut unattached,
+                                &config,
+                                restart_requested,
+                            ) {
+                                Ok(warning) => warning,
                                 Err(ApplyError::Attach(error)) if restart_requested => {
                                     drop(defaults.take());
                                     drop(backend.take());
@@ -111,13 +118,11 @@ impl Controller {
                                 Err(ApplyError::Attach(error) | ApplyError::Other(error)) => {
                                     return Err(error);
                                 }
-                            }
-                            Ok(Response::Active(Graph {
-                                config,
-                                pcm: pcm.clone(),
-                                effects: Default::default(),
-                                channel_mix: Default::default(),
-                            }))
+                            };
+                            Ok(Response::Active(
+                                Graph { config, pcm: pcm.clone(), ..Default::default() },
+                                warning,
+                            ))
                         })();
                         if replies.send(result).is_err() {
                             break;
@@ -166,7 +171,7 @@ fn each_virtual_device_reply_is_ready_when_the_ui_is_notified() {
             })
             .unwrap();
         notifications.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        let Response::Active(graph) = controller.read.try_recv().unwrap().unwrap() else {
+        let Response::Active(graph, None) = controller.read.try_recv().unwrap().unwrap() else {
             panic!("empty configuration requested a restart");
         };
         assert_eq!(graph.config.setup_finished, setup_finished);
@@ -177,12 +182,15 @@ fn each_virtual_device_reply_is_ready_when_the_ui_is_notified() {
 fn apply(
     backend: &mut UsbipVirtualBackend,
     pcm: &mut Vec<(String, std::sync::Arc<openwave::vdev::Pcm>)>,
+    unattached: &mut HashSet<String>,
     config: &Config,
     verify_endpoints: bool,
-) -> Result<(), ApplyError> {
+) -> Result<Option<String>, ApplyError> {
     let previous = backend.list_devices();
     let mut created = Vec::<(String, std::sync::Arc<openwave::vdev::Pcm>)>::new();
     let mut renamed = Vec::<&VirtualDeviceSpec>::new();
+    let mut failed = Vec::<(String, String)>::new();
+    let mut warnings = Vec::new();
     let change = (|| {
         for endpoint in &config.devices {
             let spec = &endpoint.spec;
@@ -204,16 +212,39 @@ fn apply(
                 let playback = (spec.direction == VirtualDirection::Input)
                     .then(PlaybackSelection::snapshot)
                     .transpose()?;
-                let pcm = backend.create_device(spec.clone()).map_err(ApplyError::Attach)?;
+                let pcm = match backend.create_device(spec.clone()) {
+                    Ok(pcm) => pcm,
+                    Err(error) if verify_endpoints => return Err(ApplyError::Attach(error)),
+                    Err(error) => {
+                        failed.push((spec.id.clone(), format!("{}: {error}", spec.name)));
+                        continue;
+                    }
+                };
                 created.push((spec.id.clone(), pcm));
                 if verify_endpoints || playback.is_some() {
-                    let attached = crate::wave_endpoints::wait_virtual_endpoint(spec)
-                        .map_err(ApplyError::Attach)?;
-                    if let Some(playback) = playback {
-                        playback.restore_if_replaced_by(&attached)?;
+                    match crate::wave_endpoints::wait_virtual_attachment(spec) {
+                        Ok(Some(attached)) => {
+                            if let Some(playback) = playback {
+                                playback.restore_if_replaced_by(&attached)?;
+                            }
+                        }
+                        Ok(None) => warnings
+                            .push(format!("{} is turned off in Windows Sound settings", spec.name)),
+                        Err(error) if verify_endpoints => return Err(ApplyError::Attach(error)),
+                        Err(error) => {
+                            created.pop();
+                            let _ = backend.remove_device(&spec.id);
+                            failed.push((spec.id.clone(), error));
+                        }
                     }
                 }
             }
+        }
+        // Keep the devices that work, but reject a request whose only new devices all failed.
+        if created.is_empty()
+            && let Some((_, error)) = failed.iter().find(|(id, _)| !unattached.contains(id))
+        {
+            return Err(ApplyError::Attach(error.clone()));
         }
         Ok(())
     })();
@@ -233,7 +264,9 @@ fn apply(
         }
     }
     pcm.extend(created);
-    Ok(())
+    warnings.extend(failed.iter().map(|(_, error)| error.clone()));
+    *unattached = failed.into_iter().map(|(id, _)| id).collect();
+    Ok((!warnings.is_empty()).then(|| warnings.join(". ")))
 }
 
 pub(crate) fn new_endpoint(

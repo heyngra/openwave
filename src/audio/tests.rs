@@ -110,6 +110,9 @@ fn delayed_ui_receives_newest_state_and_all_meter_peaks() {
             endpoint_error: None,
             builtin_meters: Default::default(),
             universal_mode: false,
+            external_mic: false,
+            unassigned_inputs: Default::default(),
+            custom_playback_error: None,
             latency: Latency::current(false, None, None, SAMPLE_RATE),
         })));
     }
@@ -128,6 +131,225 @@ fn delayed_ui_receives_newest_state_and_all_meter_peaks() {
     assert!(publish(Err("pending".into())));
     drop(readings);
     assert!(!publish(Err("disconnected".into())));
+}
+
+#[test]
+fn software_stream_plays_the_stream_mix_without_virtual_devices() {
+    let graph = crate::vdev_mixer::Graph::default();
+    let stream = SoftwareStream::new("speakers".into());
+    let mut mixer = None;
+    configure_virtual_mix(&mut mixer, &graph, Some(&stream), &[], &mut [], SAMPLE_RATE);
+    let output = &mixer.as_ref().unwrap().outputs[0];
+    assert_eq!(
+        (output.id.as_str(), output.playback.as_deref()),
+        (SOFTWARE_STREAM, Some("speakers"))
+    );
+    configure_virtual_mix(&mut mixer, &graph, None, &[], &mut [], SAMPLE_RATE);
+    assert!(!mixer.unwrap().has_outputs());
+}
+
+#[test]
+#[ignore = "opens the default microphone and silently plays to the first live output"]
+fn live_software_stream_opens_without_the_driver_mix() {
+    let format = StreamFormat::new(Buffers::default(), SAMPLE_RATE);
+    let (reports, controls, worker) = start_worker(format, Selection::default());
+    let first = reports.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    println!(
+        "universal={} external_mic={} sources={:?} unassigned={}",
+        first.universal_mode,
+        first.external_mic,
+        first.sources.iter().map(|s| (&s.name, &s.error)).collect::<Vec<_>>(),
+        first.unassigned_inputs.len()
+    );
+    controls.send(Control::StreamMaster(Level::new(0.0))).unwrap();
+    controls.send(Control::StripEffects(0, Some(Default::default()))).unwrap();
+    controls.send(Control::SoftwareMix { enabled: true, mic_mute: true }).unwrap();
+    controls.send(Control::StreamPlayback(Some(first.outputs[0].id.clone()))).unwrap();
+    let wait = |expected: fn(&MonitorStatus) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let levels = reports.recv_timeout(left).unwrap().unwrap();
+            if expected(&levels.stream_playback) {
+                break;
+            }
+        }
+    };
+    wait(|status| matches!(status, MonitorStatus::Active));
+    controls.send(Control::StreamPlayback(Some("missing".into()))).unwrap();
+    wait(|status| matches!(status, MonitorStatus::Unavailable(_)));
+    controls.send(Control::StreamPlayback(None)).unwrap();
+    wait(|status| matches!(status, MonitorStatus::Off));
+    drop((controls, reports));
+    worker.join().unwrap();
+}
+
+#[test]
+#[ignore = "requires no Elgato driver, Virtual Audio Cable's Line 1 and VB-Audio's CABLE"]
+fn live_universal_mode_mixes_mutes_and_processes_extra_microphones() {
+    const INPUT: &str = "Line 1 (Virtual Audio Cable)";
+    const TONE: f32 = 0.01;
+    let format = StreamFormat::new(Buffers::default(), SAMPLE_RATE);
+    let mut settings = crate::config::MixerConfig::default();
+    let (reports, controls, worker) = start_worker(format, Selection::default());
+    let next = || loop {
+        if let Ok(levels) = reports.recv_timeout(Duration::from_secs(5)).unwrap() {
+            break levels;
+        }
+    };
+    let first = next();
+    assert!(first.universal_mode);
+    assert_eq!(first.sources.len(), 1, "only Mic In is captured before channels are assigned");
+    let unassigned = first.unassigned_inputs.clone();
+    assert!(settings.settings.sync_capture_slots(true, &unassigned, &first.external_inputs));
+    let selection = Selection {
+        primary: None,
+        capture_slots: settings.active_capture_slots(),
+    };
+    controls.send(Control::Refresh(format, selection)).unwrap();
+    let levels = loop {
+        let levels = next();
+        if levels.unassigned_inputs.is_empty() {
+            break levels;
+        }
+    };
+    println!("{:?}", levels.sources.iter().map(|s| (&s.name, &s.title)).collect::<Vec<_>>());
+    assert_eq!(levels.sources.len(), 1 + unassigned.len());
+    let line = levels.external_inputs.iter().find(|e| e.label == INPUT).unwrap().id.clone();
+    let slot = settings.capture_slots.iter().find(|s| s.device == line).unwrap().channel;
+    assert!(settings.strips[slot].stream.muted);
+
+    wasapi::initialize_mta().ok().unwrap();
+    let find = |direction, label: &str| {
+        let collection = DeviceEnumerator::new().unwrap().get_device_collection(direction).unwrap();
+        (&collection)
+            .into_iter()
+            .flatten()
+            .find(|device| device.get_friendlyname().unwrap() == label)
+            .unwrap()
+    };
+    let output = find(Direction::Render, "CABLE Input (VB-Audio Virtual Cable)");
+    let mut tone = Render::open(&find(Direction::Render, INPUT), format).unwrap();
+    // Virtual microphones loop back from a speaker of the same name, which gives Mic In a signal.
+    let mic = levels.sources.iter().find(|s| s.name == "Mic In").unwrap().title.clone();
+    let adapter = mic.rsplit_once(" (").map_or("", |(_, adapter)| adapter).to_owned();
+    let speakers =
+        DeviceEnumerator::new().unwrap().get_device_collection(Direction::Render).unwrap();
+    let mut mic_tone = (&speakers)
+        .into_iter()
+        .flatten()
+        .find(|device| {
+            device.get_friendlyname().is_ok_and(|label| label.ends_with(&format!(" ({adapter}")))
+        })
+        .and_then(|device| Render::open(&device, format).ok());
+    let mut heard =
+        Capture::open(&find(Direction::Capture, "CABLE Output (VB-Audio Virtual Cable)"), format)
+            .unwrap();
+    let timer = HighResTimer::new();
+    let mut phase = 0.0_f32;
+    let mut listen = |pcm: Option<(&openwave::vdev::Pcm, &mut u32)>| {
+        let mut custom = pcm;
+        let (mut peak, mut custom_peak) = (0.0_f32, 0_u16);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(1500) {
+            let frames = tone.available().unwrap();
+            for frame in &mut tone.mix[..frames] {
+                *frame = [TONE * phase.sin(); 2];
+                phase = (phase + std::f32::consts::TAU / 48.0) % std::f32::consts::TAU;
+            }
+            if frames > 0 {
+                tone.write_mix(frames, 1.0).unwrap();
+            }
+            if let Some(tone) = &mut mic_tone {
+                let frames = tone.available().unwrap();
+                for (i, frame) in tone.mix[..frames].iter_mut().enumerate() {
+                    *frame = [if i % 48 < 24 { TONE } else { -TONE }; 2];
+                }
+                if frames > 0 {
+                    tone.write_mix(frames, 1.0).unwrap();
+                }
+            }
+            let measured = heard.read(None, None, None, None, None).unwrap();
+            let settled = started.elapsed() > Duration::from_millis(700);
+            if settled {
+                peak = peak.max(measured[0]);
+            }
+            if let Some((pcm, cursor)) = &mut custom {
+                while let Some(frame) = pcm.pop(cursor) {
+                    if settled {
+                        custom_peak = custom_peak.max(frame[0].unsigned_abs());
+                    }
+                }
+            }
+            timer.sleep(Duration::from_millis(2));
+        }
+        (peak, custom_peak)
+    };
+
+    let stream = |channel: usize, level| {
+        controls.send(Control::StreamLevel(driver_mix::CHANNELS[channel].into(), level)).unwrap();
+    };
+    for channel in 0..driver_mix::CHANNELS.len() {
+        stream(channel, Level { gain: 1.0, muted: true });
+    }
+    controls.send(Control::SoftwareMix { enabled: true, mic_mute: true }).unwrap();
+    controls.send(Control::StreamPlayback(Some(output.get_id().unwrap()))).unwrap();
+    let muted = listen(None).0;
+    stream(slot, Level::new(1.0));
+    let live = listen(None).0;
+    let host = crate::virtual_effects::voice_host(SAMPLE_RATE, 0.3);
+    controls.send(Control::StripEffects(slot, Some(host.shared.clone()))).unwrap();
+    let voice = listen(None).0;
+    println!("stream output: muted={muted} live={live} voice focus={voice}");
+    assert!(muted < TONE * 0.01, "a muted microphone leaked");
+    assert!((live - TONE).abs() < TONE * 0.1, "the tone did not arrive at its own level");
+    let processed = live * 0.05..live * 0.8;
+    assert!(processed.contains(&voice), "Voice Focus must reduce the tone, not cut the channel");
+
+    // A custom mix has its own Mic In level, which mic mute still has to override.
+    let id = "00000000-0000-4000-8000-000000000001";
+    let mut endpoint =
+        crate::vdev_controller::new_endpoint("mix", openwave::vdev::VirtualDirection::Output, None)
+            .unwrap();
+    endpoint.spec.id = id.into();
+    let pcm = Arc::<openwave::vdev::Pcm>::default();
+    let mut graph = crate::vdev_mixer::Graph::default();
+    graph.pcm.push((id.into(), pcm.clone()));
+    graph.config.devices.push(endpoint);
+    graph.config.set_route(crate::vdev_mixer::Route {
+        input: "Mic In".into(),
+        output: id.into(),
+        level: Level::new(1.0),
+    });
+    controls.send(Control::VirtualGraph(graph)).unwrap();
+    stream(0, Level::new(0.0));
+    let mut cursor = pcm.cursor();
+    let open = listen(Some((&pcm, &mut cursor))).1;
+    stream(0, Level { gain: 1.0, muted: true });
+    controls
+        .send(Control::MonitorLevel("Mic In".into(), Level { gain: 0.0, muted: true }))
+        .unwrap();
+    let closed = listen(Some((&pcm, &mut cursor))).1;
+    println!("custom mix microphone peak: open={open} muted={closed}");
+    assert!(open > 0, "the default microphone is digitally silent, so mute can't be checked");
+    assert_eq!(closed, 0);
+    drop((controls, reports));
+    worker.join().unwrap();
+}
+
+#[test]
+fn only_a_busy_device_is_retried() {
+    let error = |code| WasapiError::Windows(windows::core::Error::from_hresult(code));
+    let status = |code| MonitorStatus::Unavailable(open_error(&error(code)));
+    assert!(status(AUDCLNT_E_DEVICE_IN_USE).is_busy());
+    assert!(!status(AUDCLNT_E_DEVICE_INVALIDATED).is_busy());
+    assert!(!MonitorStatus::Off.is_busy());
+    let mut attempts = 0;
+    let result = retry_wasapi(|| {
+        attempts += 1;
+        Err::<(), _>(error(AUDCLNT_E_DEVICE_IN_USE))
+    });
+    assert!(result.is_err() && attempts == 1);
 }
 
 #[test]
@@ -703,11 +925,30 @@ fn universal_fallback_places_default_capture_device_first_as_mic_in() {
         AudioEndpoint { id: "cap-2".into(), label: "USB Podcast Mic".into() },
         AudioEndpoint { id: "cap-3".into(), label: "Webcam Mic".into() },
     ];
-    let plan = plan_universal_sources(&endpoints, Some("cap-2"));
-    assert!(plan.eq([(1, "Mic In"), (0, "Aux 1"), (2, "Aux 2")]));
-    let fallback = plan_universal_sources(&endpoints, Some("missing-id"));
-    assert!(fallback.eq([(0, "Mic In"), (1, "Aux 1"), (2, "Aux 2")]));
-    assert_eq!(plan_universal_sources(&[], None).next(), None);
+    let (plan, unassigned) = plan_universal_sources(&endpoints, Some("cap-2"), &[]);
+    assert_eq!(plan, [(1, "Mic In")]);
+    assert_eq!(unassigned, ["cap-1", "cap-3"]);
+    let (fallback, _) = plan_universal_sources(&endpoints, Some("missing-id"), &[]);
+    assert_eq!(fallback, [(0, "Mic In")]);
+    assert_eq!(plan_universal_sources(&[], None, &[]), (vec![], vec![]));
+}
+
+#[test]
+fn microphones_keep_their_channel_when_the_default_or_order_changes() {
+    let mut endpoints: Vec<_> =
+        ["a", "b", "c"].map(|id| AudioEndpoint { id: id.into(), label: id.into() }).into();
+    let slots = [("b".to_owned(), 7), ("c".to_owned(), 8), ("a".to_owned(), 1)];
+    let (plan, unassigned) = plan_universal_sources(&endpoints, Some("a"), &slots);
+    assert_eq!(plan, [(0, "Mic In"), (1, "Aux 1"), (2, "Aux 2")]);
+    assert!(unassigned.is_empty());
+    endpoints.reverse();
+    let (plan, _) = plan_universal_sources(&endpoints, Some("b"), &slots);
+    assert_eq!(plan, [(1, "Mic In"), (0, "Aux 2"), (2, "System")]);
+    let clash = [("b".to_owned(), 7), ("c".to_owned(), 7)];
+    let (_, unassigned) = plan_universal_sources(&endpoints, Some("a"), &clash);
+    assert_eq!(unassigned.len(), 1);
+    let (_, unassigned) = plan_universal_sources(&endpoints, Some("a"), &[("b".into(), 0)]);
+    assert_eq!(unassigned, ["c", "b"]);
 }
 
 #[test]
@@ -1186,7 +1427,7 @@ fn wasapi_round_trips_a_tone_at_both_wave3_rates() -> Result<(), Box<dyn std::er
                 if frames != 0 {
                     render.write_mix(frames, 1.0)?;
                 }
-                capture.read(Some(render.target_frames), None, None, None)?;
+                capture.read(Some(render.target_frames), None, None, None, None)?;
                 let count = capture.pending.len();
                 received.extend(capture.pending.drain(count).map(|[left, _]| left));
                 thread::sleep(Duration::from_millis(4));
@@ -1221,7 +1462,7 @@ fn run_mixer(
     timeout: Duration,
 ) -> Result<(usize, Option<u32>), Box<dyn std::error::Error>> {
     let format = StreamFormat::new(Buffers::default(), rate);
-    let (reports, controls, worker) = start_worker(format, None);
+    let (reports, controls, worker) = start_worker(format, Selection::default());
     let snapshot = reports.recv_timeout(timeout)??;
     let mut hardware = crate::wave3::start();
     let hw = hardware.reports.recv_timeout(timeout)?.settings?;
@@ -1248,7 +1489,7 @@ fn reconnects_mixer_after_firmware_check() -> Result<(), Box<dyn std::error::Err
     })?;
     assert!(result.contains("already on firmware"));
 
-    let (reports, controls, worker) = start_worker(format, None);
+    let (reports, controls, worker) = start_worker(format, Selection::default());
     let reopened = reports.recv_timeout(Duration::from_secs(5))??;
     drop((controls, reports));
     worker.join().map_err(|_| "Windows audio worker panicked")?;
@@ -1454,7 +1695,10 @@ fn sound_check_replays_the_take_after_wasapi_refresh() -> Result<(), Box<dyn std
         }
         rendering |= report.sound_check_rendering;
     }
-    controls.send(Control::Refresh(StreamFormat::new(Buffers::default(), SAMPLE_RATE), None))?;
+    controls.send(Control::Refresh(
+        StreamFormat::new(Buffers::default(), SAMPLE_RATE),
+        Selection::default(),
+    ))?;
     controls.send(Control::Output(output.id.clone()))?;
     let refreshed = wait_for(State::Ready)?;
     assert_eq!(refreshed.selected_output.as_deref(), Some(output.id.as_str()));

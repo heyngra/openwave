@@ -236,6 +236,24 @@ fn foreground_window() -> Option<(*mut c_void, u32)> {
     .then_some((window, pid))
 }
 
+/// Updates the automatic rule for an app after the user moves it. `None` means System default.
+pub fn follow_manual_route(rules: &mut Vec<SavedRoute>, executable: &str, channel: Option<&str>) {
+    if let Some(channel) = channel {
+        for rule in rules.iter_mut().filter(|r| r.executable.eq_ignore_ascii_case(executable)) {
+            rule.channel = channel.to_owned();
+        }
+    } else {
+        rules.retain(|rule| !rule.executable.eq_ignore_ascii_case(executable));
+    }
+}
+
+static MANUAL_ROUTES: Mutex<Vec<SavedRoute>> = Mutex::new(Vec::new());
+
+/// Routes chosen outside the Apps page since the last call.
+pub fn take_manual_routes() -> Vec<SavedRoute> {
+    std::mem::take(&mut *MANUAL_ROUTES.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 pub fn route_foreground(channel: &str) -> Result<(), String> {
     let (window, pid) = foreground_window().ok_or("No foreground application is available")?;
     let path = process_path(pid).ok_or("The foreground application is unavailable")?;
@@ -251,6 +269,10 @@ pub fn route_foreground(channel: &str) -> Result<(), String> {
     if !policy.get(pid, 1)?.is_some_and(|id| id.eq_ignore_ascii_case(target)) {
         return Err("Windows did not retain the foreground application route".into());
     }
+    MANUAL_ROUTES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(SavedRoute { executable: path, channel: channel.to_owned() });
     Ok(())
 }
 
@@ -377,17 +399,23 @@ impl Outputs {
 
     fn targets(&self) -> &Targets {
         self.targets.get_or_init(|| {
-            self.devices
+            let mut targets: Vec<_> = self
+                .devices
                 .iter()
                 .filter_map(|device| {
                     let id = device.get_id().ok()?;
-                    let name = crate::wave_endpoints::channel_name(device)
-                        .filter(|name| driver_mix::channel(name).is_some())
+                    let channel = crate::wave_endpoints::channel_name(device)
+                        .filter(|name| driver_mix::channel(name).is_some());
+                    let rank = channel.and_then(|_| crate::wave_endpoints::device_rank(device));
+                    let name = channel
                         .map(str::to_owned)
                         .or_else(|| crate::wave_endpoints::virtual_serial_from_id(&id))?;
-                    Some((name, pack(&id)))
+                    Some((rank, name, pack(&id)))
                 })
-                .collect()
+                .collect();
+            // The best-ranked device for a channel is collected last and wins.
+            targets.sort_by(|a, b| b.0.cmp(&a.0));
+            targets.into_iter().map(|(_, name, id)| (name, id)).collect()
         })
     }
 
@@ -666,6 +694,21 @@ fn status(operation: &str, code: i32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_an_app_updates_only_its_existing_rule() {
+        let rule = |exe: &str, channel: &str| SavedRoute {
+            executable: exe.into(),
+            channel: channel.into(),
+        };
+        let mut rules = vec![rule("Music.exe", "Music"), rule("game.exe", "Game")];
+        follow_manual_route(&mut rules, "music.EXE", Some("Aux 1"));
+        follow_manual_route(&mut rules, "other.exe", Some("System"));
+        assert_eq!(rules.len(), 2);
+        assert_eq!((rules[0].channel.as_str(), rules[1].channel.as_str()), ("Aux 1", "Game"));
+        follow_manual_route(&mut rules, "music.exe", None);
+        assert!(rules.len() == 1 && rules[0].executable == "game.exe");
+    }
 
     #[test]
     fn detects_a_live_session_stuck_on_a_different_output() {

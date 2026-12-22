@@ -137,7 +137,7 @@ impl Config {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct Graph {
     pub config: Config,
     pub pcm: Vec<(String, Arc<Pcm>)>,
@@ -146,6 +146,10 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    pub fn is_attached(&self, id: &str) -> bool {
+        self.pcm.iter().any(|(key, pcm)| key == id && pcm.is_attached())
+    }
+
     pub fn restore(&mut self, settings: &crate::config::Settings) {
         self.effects.clear();
         self.channel_mix.clone_from(&settings.virtual_channel_mix);
@@ -548,7 +552,7 @@ impl Mixer {
             });
             let physical =
                 sources.iter().zip(&output.physical).filter_map(|((reading, capture), gain)| {
-                    let capture = capture.as_ref()?;
+                    let capture = capture.as_ref().filter(|_| !reading.cut)?;
                     let gain = gain.unwrap_or_else(|| match output.bus {
                         Some(Bus::Monitor) => reading.monitor.effective(),
                         Some(Bus::MicrophoneFx) if reading.name != "Mic In" => 0.0,
