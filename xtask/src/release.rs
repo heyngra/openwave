@@ -269,25 +269,22 @@ struct ChannelChange {
     result: &'static str,
 }
 
+/// The in-app updater reads GitHub's latest release, which is never a prerelease.
 fn simulation(repo: &Repo, v: &Version, local: bool) -> Vec<ChannelChange> {
     let published = if local { &repo.local } else { &repo.remote };
-    let mut lines = vec![];
-    for channel in Channel::ALL {
-        let prev = published.iter().filter(|p| channel.takes(p)).max();
-        let eligible = channel.takes(v);
-        let newer = eligible && prev.is_none_or(|p| v > p);
-        let before = prev.map_or_else(|| "none".into(), ToString::to_string);
-        let after = if newer { v.to_string() } else { before.clone() };
-        let result = if newer {
-            "update"
-        } else if eligible {
-            "superseded"
-        } else {
-            "unchanged"
-        };
-        lines.push(ChannelChange { channel: channel.label(), before, after, result });
-    }
-    lines
+    let prev = versions::latest(published, Channel::Stable);
+    let eligible = v.pre.is_empty();
+    let newer = eligible && prev.is_none_or(|p| v > p);
+    let before = prev.map_or_else(|| "none".into(), ToString::to_string);
+    let after = if newer { v.to_string() } else { before.clone() };
+    let result = if newer {
+        "update"
+    } else if eligible {
+        "superseded"
+    } else {
+        "unchanged"
+    };
+    vec![ChannelChange { channel: "In-app updater", before, after, result }]
 }
 
 fn display_plan(repo: &Repo, opts: &Options, target: &Version, body: &str) {

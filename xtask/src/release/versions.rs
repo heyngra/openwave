@@ -17,15 +17,6 @@ impl Channel {
             Self::Beta => "Beta",
         }
     }
-
-    /// Whether a release on `v`'s channel reaches people following this one.
-    pub fn takes(self, v: &Version) -> bool {
-        match self {
-            Self::Stable => kind(v) == Self::Stable,
-            Self::Candidate => kind(v) != Self::Beta,
-            Self::Beta => true,
-        }
-    }
 }
 
 pub(super) fn parse(s: &str) -> Option<Version> {
