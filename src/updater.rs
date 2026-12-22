@@ -19,9 +19,11 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, PWSTR};
 
+mod notes;
+pub use notes::{NOTE_LINES, first_lines};
+
 pub const REPO_URL: &str = "https://github.com/heyngra/openwave";
 pub const DEFAULT_FEED: &str = "https://api.github.com/repos/heyngra/openwave";
-pub const NOTE_LINES: usize = 4;
 
 const MAX_RELEASE_JSON_BYTES: usize = 1 << 20;
 const MAX_DOWNLOAD_BYTES: u64 = 512 << 20;
@@ -311,16 +313,6 @@ fn pick_asset(assets: &[GhAsset], prefer_msi: bool) -> Option<ReleaseAsset> {
         }
     }
     best.map(|(_, asset)| asset)
-}
-
-pub fn first_lines(notes: &str, max: usize) -> Vec<String> {
-    notes
-        .lines()
-        .map(|l| l.trim().trim_start_matches(['-', '*', '•']).trim())
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .take(max)
-        .map(str::to_owned)
-        .collect()
 }
 
 pub fn format_bytes(bytes: u64) -> String {

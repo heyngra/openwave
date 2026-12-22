@@ -1,0 +1,164 @@
+name: Publish
+
+run-name: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.merged) && 'Publish' || 'Discard' }} ${{ github.event.pull_request.head.ref || format('release/{0}', inputs.tag) }}
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version of a merged release pull request, such as v1.2.3
+        required: true
+        type: string
+
+concurrency:
+  group: release-pr-${{ github.event.pull_request.number || inputs.tag }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' && !github.event.pull_request.merged }}
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  BRANCH: ${{ github.event.pull_request.head.ref || format('release/{0}', inputs.tag) }}
+
+jobs:
+  resolve:
+    if: ${{ (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (startsWith(github.event.pull_request.head.ref, 'release/v') && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      head: ${{ steps.pr.outputs.head }}
+      merge: ${{ steps.pr.outputs.merge }}
+      merged: ${{ steps.pr.outputs.merged }}
+    steps:
+      - id: pr
+        name: Find the release pull request
+        env:
+          EVENT_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if ! printf '%s' "$BRANCH" | grep -Eq '^release/v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$'; then
+            echo "::error::$BRANCH is not release/v<major>.<minor>.<patch>[-beta.N|-rc.N]"
+            exit 1
+          fi
+          number="$EVENT_NUMBER"
+          if [ -z "$number" ]; then
+            number=$(gh pr list --base master --head "$BRANCH" --state merged --json number,isCrossRepository \
+              --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')
+          fi
+          if [ -z "$number" ]; then
+            echo "::error::no merged release pull request for $BRANCH"
+            exit 1
+          fi
+          gh api "repos/$GH_REPO/pulls/$number" \
+            --jq '"number=\(.number)", "head=\(.head.sha)", "merge=\(.merge_commit_sha)", "merged=\(.merged)"' >> "$GITHUB_OUTPUT"
+
+  discard:
+    needs: resolve
+    if: ${{ needs.resolve.outputs.merged == 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Delete the draft release
+        run: |
+          tag="${BRANCH#release/}"
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2> /dev/null)" = true ]; then
+            gh release delete "$tag" --yes
+          fi
+
+  verify:
+    needs: resolve
+    if: ${{ needs.resolve.outputs.merged == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    env:
+      NUMBER: ${{ needs.resolve.outputs.number }}
+      HEAD_SHA: ${{ needs.resolve.outputs.head }}
+      MERGE_SHA: ${{ needs.resolve.outputs.merge }}
+    outputs:
+      tag: ${{ steps.draft.outputs.tag }}
+    steps:
+      - id: draft
+        name: Check that the draft is what was merged
+        run: |
+          tag="${BRANCH#release/}"
+          if [ "$(gh pr view "$NUMBER" --json title --jq .title)" != "OpenWave $tag" ]; then
+            echo "::error::the pull request title must be 'OpenWave $tag'"
+            exit 1
+          fi
+          if ! gh pr view "$NUMBER" --json body --jq .body | grep -q '[^[:space:]]'; then
+            echo "::error::the release notes are empty, write them in the pull request description"
+            exit 1
+          fi
+          for run in $(gh api "repos/$GH_REPO/actions/workflows/release.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=20" --jq '.workflow_runs[].id'); do
+            if gh run download "$run" --name release-record --dir record; then
+              break
+            fi
+          done
+          if [ ! -f record/release-record.json ]; then
+            echo "::error::no release build finished for $HEAD_SHA"
+            exit 1
+          fi
+          if [ "$(jq -r .sha record/release-record.json)" != "$HEAD_SHA" ]; then
+            echo "::error::the build record is for another commit"
+            exit 1
+          fi
+          if [ "$(jq -r .tree record/release-record.json)" != "$(gh api "repos/$GH_REPO/git/commits/$MERGE_SHA" --jq .tree.sha)" ]; then
+            echo "::error::the merged tree differs from the built one, open a new release pull request"
+            exit 1
+          fi
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != true ]; then
+            echo "::error::there is no draft release for $tag"
+            exit 1
+          fi
+          built=$(jq -cS .assets record/release-record.json)
+          draft=$(gh release view "$tag" --json assets --jq '[.assets[] | {name, digest}] | sort_by(.name)' | jq -cS .)
+          if [ "$built" != "$draft" ]; then
+            echo "::error::the draft assets are not the ones the release build made"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [resolve, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    env:
+      NUMBER: ${{ needs.resolve.outputs.number }}
+      MERGE_SHA: ${{ needs.resolve.outputs.merge }}
+    steps:
+      - name: Tag the merge commit and publish the release
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          gh pr view "$NUMBER" --json body --jq .body | tr -d '\r' > notes.md
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" > /dev/null 2>&1; then
+            if [ "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" != "$MERGE_SHA" ]; then
+              echo "::error::the tag $TAG already points elsewhere"
+              exit 1
+            fi
+          else
+            object=$(gh api "repos/$GH_REPO/git/tags" -f tag="$TAG" -f object="$MERGE_SHA" -f type=commit \
+              -f message="$(printf 'OpenWave %s\n\n' "$TAG"; cat notes.md)" --jq .sha)
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$object" > /dev/null
+          fi
+          case "$TAG" in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          gh release edit "$TAG" --tag "$TAG" --verify-tag --title "OpenWave $TAG" --notes-file notes.md --prerelease="$prerelease" --draft=false

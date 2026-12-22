@@ -1,61 +1,86 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag (e.g. v0.1.0). Leave empty to use v<Cargo.toml version>.'
-        required: false
-        type: string
-      draft:
-        description: 'Create release as draft'
-        required: false
-        default: false
-        type: boolean
-      prerelease:
-        description: 'Mark release as prerelease'
-        required: false
-        default: false
-        type: boolean
+  pull_request:
+    branches: [master]
+
+concurrency:
+  group: release-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
+  CARGO_INCREMENTAL: "0"
 
 jobs:
-  verify:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.99.0
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: x64
-      - name: Verify formatting, clippy, and tests
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-
-  build-windows:
-    runs-on: windows-latest
+  plan:
+    if: startsWith(github.head_ref, 'release/v') && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
     outputs:
-      tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
-      prerelease: ${{ steps.version.outputs.prerelease }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.head_ref }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          tag="${BRANCH#release/}"
+          version="${tag#v}"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$'; then
+            echo "::error::the branch $BRANCH is not release/v<major>.<minor>.<patch>[-beta.N|-rc.N]"
+            exit 1
+          fi
+          if [ "$(gh pr view "$NUMBER" --json title --jq .title)" != "OpenWave $tag" ]; then
+            echo "::error::the pull request title must be 'OpenWave $tag'"
+            exit 1
+          fi
+          if ! gh pr view "$NUMBER" --json body --jq .body | grep -q '[^[:space:]]'; then
+            echo "::error::the release notes are empty, write them in the pull request description"
+            exit 1
+          fi
+          built=$(gh api "repos/$GH_REPO/contents/Cargo.toml?ref=$SHA" -H 'Accept: application/vnd.github.raw+json' \
+            | tr -d '\r' | sed -n '/^\[package\]/,/^version/s/^version = "\(.*\)"/\1/p')
+          if [ "$built" != "$version" ]; then
+            echo "::error::Cargo.toml says $built, not $version"
+            exit 1
+          fi
+          if gh api "repos/$GH_REPO/git/ref/tags/$tag" > /dev/null 2>&1; then
+            echo "::error::the tag $tag already exists"
+            exit 1
+          fi
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2> /dev/null); then
+            if [ "$draft" != true ]; then
+              echo "::error::$tag is already published"
+              exit 1
+            fi
+            gh release delete "$tag" --yes
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -69,34 +94,6 @@ jobs:
         with:
           node-version: 20
 
-      - name: Resolve release tag and verify Cargo.toml version
-        id: version
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
-          $pkg = $metadata.packages | Where-Object name -EQ 'openwave' | Select-Object -First 1
-          $cargoVersion = $pkg.version
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $tag = $env:GITHUB_REF_NAME
-          } elseif (-not [string]::IsNullOrWhiteSpace('${{ inputs.tag }}')) {
-            $tag = '${{ inputs.tag }}'.Trim()
-          } else {
-            $tag = "v$cargoVersion"
-          }
-          if ($tag -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
-            throw "Invalid release tag '$tag'. Expected format vX.Y.Z."
-          }
-          $tagVersion = $tag.TrimStart('v').Split('-')[0]
-          if ($tagVersion -ne $cargoVersion) {
-            throw "Tag '$tag' does not match Cargo.toml version '$cargoVersion'."
-          }
-          $isPrerelease = if ('${{ inputs.prerelease }}' -eq 'true' -or $tag.Contains('-')) { 'true' } else { 'false' }
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "version=$cargoVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Building OpenWave $cargoVersion for release tag $tag"
-
       - name: Install WiX Toolset
         shell: pwsh
         run: |
@@ -105,98 +102,96 @@ jobs:
           "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.UI.wixext/4.0.6
 
+      - name: Rust tests
+        run: cargo test --locked
+
       - name: Validate and package Stream Deck plugin
         shell: pwsh
         run: pwsh -File streamdeck-plugin/pack.ps1
 
       - name: Build Windows x64 MSI and portable ZIP
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $hashes = pwsh -File packaging/build-windows.ps1 -Platform x64
-          $releaseDir = Join-Path (Get-Location) 'target/windows-release'
-          $artifacts = @(
-            (Join-Path $releaseDir "OpenWave-${{ steps.version.outputs.version }}-win-x64.msi"),
-            (Join-Path $releaseDir "OpenWave-${{ steps.version.outputs.version }}-win-x64-portable.zip"),
-            (Join-Path $releaseDir 'OpenWave.streamDeckPlugin')
-          )
-          $lines = foreach ($file in $artifacts) {
-            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $(Split-Path -Leaf $file)"
-          }
-          $sumFile = Join-Path $releaseDir 'SHA256SUMS.txt'
-          [System.IO.File]::WriteAllLines($sumFile, $lines, [System.Text.UTF8Encoding]::new($false))
-          Get-Content -LiteralPath $sumFile
+        run: pwsh -File packaging/build-windows.ps1 -Platform x64
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-windows-x64
-          path: |
-            target/windows-release/OpenWave-${{ steps.version.outputs.version }}-win-x64.msi
-            target/windows-release/OpenWave-${{ steps.version.outputs.version }}-win-x64-portable.zip
-            target/windows-release/OpenWave.streamDeckPlugin
-            target/windows-release/SHA256SUMS.txt
-          if-no-files-found: error
-
-  publish:
-    runs-on: ubuntu-latest
-    needs: [verify, build-windows]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-windows-x64
-          path: release-artifacts
-
-      - name: Publish GitHub Release
+      - name: Collect and checksum
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = '${{ needs.build-windows.outputs.tag }}'
-          $version = '${{ needs.build-windows.outputs.version }}'
-          $prerelease = '${{ needs.build-windows.outputs.prerelease }}'
-          $releaseDir = Join-Path (Get-Location) 'release-artifacts'
-          $files = @(
-            (Join-Path $releaseDir "OpenWave-$version-win-x64.msi"),
-            (Join-Path $releaseDir "OpenWave-$version-win-x64-portable.zip"),
-            (Join-Path $releaseDir 'OpenWave.streamDeckPlugin'),
-            (Join-Path $releaseDir 'SHA256SUMS.txt')
-          )
-
-          $notesFile = Join-Path $releaseDir 'RELEASE_NOTES.md'
-          git fetch --force origin "refs/tags/${tag}:refs/tags/${tag}"
-          $tagBody = (git tag -l --format='%(contents)' $tag | Out-String)
-          $tagBody = ($tagBody -replace '(?s)\r?\n?-----BEGIN PGP SIGNATURE-----.*-----END PGP SIGNATURE-----\s*$', '').Trim()
-          $hasCustomNotes = (-not [string]::IsNullOrWhiteSpace($tagBody)) -and ($tagBody -notmatch '^Release v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$')
-          if ($hasCustomNotes) {
-            [System.IO.File]::WriteAllText($notesFile, $tagBody, [System.Text.UTF8Encoding]::new($false))
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          $lines = foreach ($name in "OpenWave-$env:VERSION-win-x64.msi", "OpenWave-$env:VERSION-win-x64-portable.zip", 'OpenWave.streamDeckPlugin') {
+            Copy-Item -LiteralPath "target/windows-release/$name" -Destination release
+            $hash = (Get-FileHash -LiteralPath "release/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
           }
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'release/SHA256SUMS.txt'), ($lines -join "`n") + "`n")
+          Get-Content release/SHA256SUMS.txt
 
-          $exists = $false
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) { $exists = $true }
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
+        with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          name: ${{ needs.plan.outputs.tag }}
+          target_commitish: ${{ github.event.pull_request.head.sha }}
+          files: |
+            release/*.msi
+            release/*.zip
+            release/OpenWave.streamDeckPlugin
+            release/SHA256SUMS.txt
+          draft: true
+          body: "Draft built from #${{ github.event.pull_request.number }}"
+          prerelease: ${{ contains(needs.plan.outputs.version, '-') }}
+          fail_on_unmatched_files: true
 
-          if ($exists) {
-            gh release upload $tag @files --clobber
-            if ($hasCustomNotes) {
-              gh release edit $tag --notes-file $notesFile
-            }
-          } else {
-            $args = @('release', 'create', $tag) + $files + @(
-              '--title', "OpenWave $tag",
-              '--target', $env:GITHUB_SHA
-            )
-            if ($hasCustomNotes) {
-              $args += @('--notes-file', $notesFile)
-            } else {
-              $args += '--generate-notes'
-            }
-            if ('${{ inputs.draft }}' -eq 'true') { $args += '--draft' }
-            if ($prerelease -eq 'true') { $args += '--prerelease' }
-            gh @args
-          }
+  record:
+    needs: [plan, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Record what was built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          assets=$(gh release view "$TAG" --json assets --jq '[.assets[] | {name, digest}] | sort_by(.name)')
+          tree=$(gh api "repos/$GH_REPO/git/commits/$SHA" --jq .tree.sha)
+          jq -n --arg sha "$SHA" --arg tree "$tree" --argjson assets "$assets" \
+            '{sha: $sha, tree: $tree, assets: $assets}' | tee release-record.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-record
+          path: release-record.json
+          if-no-files-found: error
+          overwrite: true
+
+  gate:
+    name: release gate
+    needs: [plan, release, record]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ startsWith(github.head_ref, 'release/v') && github.event.pull_request.head.repo.full_name == github.repository }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$RELEASE" != true ]; then
+            exit 0
+          fi
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::the release build did not succeed"
+              exit 1
+            fi
+          done
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/master...$SHA" --jq .behind_by)" != 0 ]; then
+            echo "::error::master has new commits, merge it into this branch to rebuild"
+            exit 1
+          fi

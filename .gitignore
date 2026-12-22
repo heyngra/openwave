@@ -1,2 +1,4 @@
 /target/
 /xtask/target/
+/.local/
+/dist/
