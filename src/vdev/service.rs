@@ -32,7 +32,8 @@ use windows::Win32::System::Services::{
     SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    CreateEventW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -155,7 +156,10 @@ fn pipe_io(
     timeout_ms: u32,
     start: impl FnOnce(*mut OVERLAPPED) -> windows::core::Result<()>,
 ) -> windows::core::Result<u32> {
-    let mut op = OVERLAPPED::default();
+    // A private event keeps other I/O on the same handle from ending the wait early.
+    let event = unsafe { CreateEventW(None, true, false, None)? };
+    let event = unsafe { OwnedHandle::from_raw_handle(event.0) };
+    let mut op = OVERLAPPED { hEvent: HANDLE(event.as_raw_handle()), ..Default::default() };
     if let Err(error) = start(&mut op)
         && !matches_error(&error, ERROR_IO_PENDING.0)
     {
@@ -512,6 +516,70 @@ mod tests {
         let peer = open_pipe(name)?;
         let error = transact(HANDLE(peer.as_raw_handle()), &packet, 10).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        Ok(())
+    }
+
+    #[test]
+    fn pipe_io_ignores_other_io_completing_on_the_same_handle()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let name = HSTRING::from(format!(r"\\.\pipe\OpenWaveVdev-wake-{}", std::process::id()));
+        let name = PCWSTR(name.as_ptr());
+        let server = unsafe {
+            CreateNamedPipeW(
+                name,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                PIPE_BUFFER as u32,
+                PIPE_BUFFER as u32,
+                0,
+                None,
+            )
+        };
+        assert!(!server.is_invalid());
+        let server = unsafe { OwnedHandle::from_raw_handle(server.0) };
+        let peer = open_pipe(name)?;
+        let client_pipe = HANDLE(peer.as_raw_handle());
+        unsafe { SetNamedPipeHandleState(client_pipe, Some(&PIPE_READMODE_MESSAGE), None, None)? };
+
+        let (cancelled, proceed) = std::sync::mpsc::channel();
+        let mut reply = 0u8;
+        let mut bytes = 0;
+        let mut other = [0u8; 1];
+        let mut other_op = OVERLAPPED::default();
+        let size = std::thread::scope(|scope| {
+            let server = &server;
+            scope.spawn(move || {
+                let pipe = HANDLE(server.as_raw_handle());
+                assert_eq!(receive::<8>(pipe), Some([7; 8]));
+                proceed.recv_timeout(Duration::from_secs(5)).unwrap();
+                write(pipe, &[0]).unwrap();
+            });
+            pipe_io(client_pipe, 5000, |op| {
+                let started = unsafe {
+                    TransactNamedPipe(
+                        client_pipe,
+                        Some([7u8; 8].as_ptr().cast()),
+                        8,
+                        Some(std::ptr::addr_of_mut!(reply).cast()),
+                        1,
+                        &mut bytes,
+                        Some(op),
+                    )
+                };
+                // Completing this unrelated read signals the pipe handle before the reply.
+                let _ =
+                    unsafe { ReadFile(client_pipe, Some(&mut other), None, Some(&mut other_op)) };
+                unsafe {
+                    let _ = CancelIoEx(client_pipe, Some(&other_op));
+                    let _ = GetOverlappedResult(client_pipe, &other_op, &mut bytes, true);
+                }
+                cancelled.send(()).unwrap();
+                started
+            })
+        })?;
+        assert_eq!(size, 1);
+        assert_eq!(reply, 0);
         Ok(())
     }
 }
