@@ -1,21 +1,11 @@
+use super::channel::Channel;
 use semver::{Prerelease, Version};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Channel {
-    Stable,
-    Candidate,
-    Beta,
-}
-
-impl Channel {
-    pub const ALL: [Self; 3] = [Self::Stable, Self::Candidate, Self::Beta];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Stable => "Stable",
-            Self::Candidate => "Release candidate",
-            Self::Beta => "Beta",
-        }
+pub(super) fn label(channel: Channel) -> &'static str {
+    match channel {
+        Channel::Stable => "Stable",
+        Channel::Candidate => "Release candidate",
+        Channel::Beta => "Beta",
     }
 }
 

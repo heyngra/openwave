@@ -586,3 +586,19 @@ msgstr "Herstellen"
 msgctxt "OpenWave"
 msgid "Confirm delete"
 msgstr "Verwijderen bevestigen"
+
+msgctxt "OpenWave"
+msgid "Update channel"
+msgstr "Updatekanaal"
+
+msgctxt "OpenWave"
+msgid "Stable"
+msgstr "Stabiel"
+
+msgctxt "OpenWave"
+msgid "Release candidate"
+msgstr "Releasekandidaat"
+
+msgctxt "OpenWave"
+msgid "Beta"
+msgstr "Bèta"

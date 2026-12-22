@@ -155,7 +155,7 @@ impl Ui {
                     let last = |tags: &[Version]| {
                         versions::latest(tags, c).map_or_else(|| "none".into(), |v| v.to_string())
                     };
-                    info.push(Line::from(format!(" {} ", c.label())).fg(ACCENT));
+                    info.push(Line::from(format!(" {} ", versions::label(c))).fg(ACCENT));
                     info.push(Line::from(format!(
                         " Local {}   Remote {}",
                         last(&repo.local),
@@ -480,18 +480,19 @@ mod tests {
         }
     }
     #[test]
-    fn the_updater_only_takes_newer_stable_releases() {
+    fn beta_cannot_displace_a_newer_rc() {
         let mut repo = repo();
-        repo.remote = vec![Version::parse("1.0.0").unwrap()];
-        for (target, after, result) in [
-            ("1.1.0-rc.1", "1.0.0", "unchanged"),
-            ("0.9.0", "1.0.0", "superseded"),
-            ("1.1.0", "1.1.0", "update"),
-        ] {
-            let target = Version::parse(target).unwrap();
-            let change = &super::super::simulation(&repo, &target, false)[0];
-            assert_eq!((change.after.as_str(), change.result), (after, result));
-        }
+        repo.remote = vec![Version::parse("1.0.0").unwrap(), Version::parse("1.1.0-rc.1").unwrap()];
+        let lines =
+            super::super::simulation(&repo, &Version::parse("1.1.0-beta.3").unwrap(), false);
+        assert!(lines[0].result == "unchanged");
+        assert!(lines[1].result == "unchanged");
+        assert!(lines[2].after == "1.1.0-rc.1" && lines[2].result == "superseded");
+        assert!(
+            super::super::simulation(&repo, &Version::new(1, 1, 0), false)
+                .iter()
+                .all(|l| l.result == "update")
+        );
     }
     #[test]
     fn dry_review_shows_check_mode_even_with_uncommitted_changes() {
@@ -509,7 +510,7 @@ mod tests {
                 "No branch or PR",
                 "T Toggle tests",
                 opts.checks_label(),
-                "In-app updater",
+                "Release candidate",
                 "Update card",
             ] {
                 assert!(screen.contains(label), "{label} missing in {screen}");

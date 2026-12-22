@@ -59,7 +59,7 @@ fn build(version: &str, dest: &Path) -> Result<(), String> {
     fs::write(dest.join(artifacts::SUMS), sums).map_err(|e| e.to_string())
 }
 
-/// What the updater reads from `releases/latest`.
+/// The release the updater is offered.
 fn feed(dir: &Path, version: &str) -> Result<String, String> {
     let assets = artifacts::files(version)
         .iter()
@@ -74,6 +74,7 @@ fn feed(dir: &Path, version: &str) -> Result<String, String> {
         .collect::<Result<Vec<Value>, String>>()?;
     Ok(json!({
         "tag_name": format!("v{version}"),
+        "prerelease": version.contains('-'),
         "body": format!("- Local test release {version}\n- Served by cargo x release candidate"),
         "published_at": "2026-01-01T00:00:00Z",
         "assets": assets,
@@ -93,9 +94,11 @@ fn answer(mut stream: TcpStream, dir: &Path, version: &str, feed: &str) -> std::
     let head = |stream: &mut TcpStream, status: &str, length: u64| {
         write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n")
     };
-    if path == "/releases/latest" {
-        head(&mut stream, "200 OK", feed.len() as u64)?;
-        stream.write_all(feed.as_bytes())
+    // The stable channel asks for the latest release, the others for the list.
+    if path == "/releases/latest" || path.starts_with("/releases?") {
+        let body = if path == "/releases/latest" { feed.to_owned() } else { format!("[{feed}]") };
+        head(&mut stream, "200 OK", body.len() as u64)?;
+        stream.write_all(body.as_bytes())
     } else if let Some(name) =
         artifacts::files(version).iter().find(|name| path.strip_prefix('/') == Some(name.as_str()))
     {

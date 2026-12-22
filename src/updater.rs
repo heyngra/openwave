@@ -19,7 +19,9 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, PWSTR};
 
+mod channel;
 mod notes;
+pub use channel::Channel;
 pub use notes::{NOTE_LINES, first_lines};
 
 pub const REPO_URL: &str = "https://github.com/heyngra/openwave";
@@ -104,7 +106,7 @@ impl Updater {
         matches!(self.phase, Phase::Checking | Phase::Downloading { .. })
     }
 
-    pub fn check(&mut self) {
+    pub fn check(&mut self, channel: Channel) {
         if self.busy() {
             return;
         }
@@ -114,9 +116,20 @@ impl Updater {
         self.rx = Some(rx);
         self.phase = Phase::Checking;
         thread::spawn(move || {
-            let result = fetch_latest_release(&feed, prefer_msi);
+            let result = fetch_latest_release(&feed, channel, prefer_msi);
             let _ = tx.send(Event::Checked(result));
         });
+    }
+
+    /// Forgets the last check, so an offer from another channel cannot be installed.
+    /// A download the user already started is left to finish.
+    pub fn reset(&mut self) {
+        if matches!(self.phase, Phase::Downloading { .. }) {
+            return;
+        }
+        self.rx = None;
+        self.release = None;
+        self.phase = Phase::Unchecked;
     }
 
     pub fn download(&mut self) {
@@ -242,6 +255,10 @@ struct GhAsset {
 struct GhLatest {
     tag_name: String,
     #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
     body: Option<String>,
     #[serde(default)]
     published_at: Option<String>,
@@ -254,6 +271,30 @@ struct GhLatest {
 pub fn parse_release(json: &[u8], prefer_msi: bool) -> Result<Release, String> {
     let latest: GhLatest =
         serde_json::from_slice(json).map_err(|_| "The release feed is not valid".to_owned())?;
+    release_from(latest, prefer_msi)
+}
+
+/// Picks the newest release `channel` takes from GitHub's release list.
+pub fn pick_release(json: &[u8], channel: Channel, prefer_msi: bool) -> Result<Release, String> {
+    let list: Vec<GhLatest> =
+        serde_json::from_slice(json).map_err(|_| "The release feed is not valid".to_owned())?;
+    list.into_iter()
+        .filter(|release| {
+            !release.draft
+                && channel.takes(&release.tag_name)
+                && !(release.prerelease && Channel::of(&release.tag_name) == Some(Channel::Stable))
+                && parse_semver(&release.tag_name).is_some()
+                && pick_asset(&release.assets, prefer_msi).is_some()
+        })
+        .max_by(|a, b| match (parse_semver(&a.tag_name), parse_semver(&b.tag_name)) {
+            (Some(a), Some(b)) => cmp_semver(&a, &b),
+            _ => std::cmp::Ordering::Equal,
+        })
+        .ok_or_else(|| "No published releases found on GitHub yet".to_owned())
+        .and_then(|release| release_from(release, prefer_msi))
+}
+
+fn release_from(latest: GhLatest, prefer_msi: bool) -> Result<Release, String> {
     let version = latest.tag_name.trim().trim_start_matches(['v', 'V']).trim().to_owned();
     if version.is_empty() {
         return Err("The release tag is empty".to_owned());
@@ -634,8 +675,12 @@ fn winhttp_get_with_redirects(
     Ok(())
 }
 
-fn fetch_latest_release(feed: &str, prefer_msi: bool) -> Result<Release, String> {
-    let url = format!("{feed}/releases/latest");
+fn fetch_latest_release(feed: &str, channel: Channel, prefer_msi: bool) -> Result<Release, String> {
+    // GitHub's latest release is never a prerelease, so other channels need the list.
+    let url = match channel {
+        Channel::Stable => format!("{feed}/releases/latest"),
+        _ => format!("{feed}/releases?per_page=30"),
+    };
     let mut body = Vec::new();
     winhttp_get(
         &url,
@@ -648,7 +693,10 @@ fn fetch_latest_release(feed: &str, prefer_msi: bool) -> Result<Release, String>
             Ok(())
         },
     )?;
-    parse_release(&body, prefer_msi)
+    match channel {
+        Channel::Stable => parse_release(&body, prefer_msi),
+        _ => pick_release(&body, channel, prefer_msi),
+    }
 }
 
 fn sanitize_filename(name: &str) -> String {
@@ -858,6 +906,42 @@ mod tests {
                 cfg!(target_arch = "aarch64")
             );
         }
+    }
+
+    #[test]
+    fn each_channel_picks_its_newest_release() {
+        let release = |tag: &str, extra: &str| {
+            format!(
+                r#"{{"tag_name":"{tag}"{extra},"assets":[{{"name":"OpenWave-win-x64.msi","size":1,"browser_download_url":"https://example.com/a.msi"}},{{"name":"OpenWave-win-arm64.msi","size":1,"browser_download_url":"https://example.com/b.msi"}}]}}"#
+            )
+        };
+        let pre = r#","prerelease":true"#;
+        let list = format!(
+            "[{}]",
+            [
+                release("v0.3.0-beta.1", pre),
+                release("v0.2.0", ""),
+                release("v0.3.0-rc.1", pre),
+                release("v0.2.1-rc.2", pre),
+                release("v0.4.0", r#","draft":true"#),
+                release("v0.5.0", pre),
+                release("v0.6.0-alpha.1", pre),
+            ]
+            .join(",")
+        );
+        for (channel, expected) in [
+            (Channel::Stable, "0.2.0"),
+            (Channel::Candidate, "0.3.0-rc.1"),
+            (Channel::Beta, "0.3.0-rc.1"),
+        ] {
+            assert_eq!(pick_release(list.as_bytes(), channel, true).unwrap().version, expected);
+        }
+        let betas = format!("[{}]", release("v0.3.0-beta.1", pre));
+        assert!(pick_release(betas.as_bytes(), Channel::Candidate, true).is_err());
+        assert_eq!(
+            pick_release(betas.as_bytes(), Channel::Beta, true).unwrap().version,
+            "0.3.0-beta.1"
+        );
     }
 
     #[test]

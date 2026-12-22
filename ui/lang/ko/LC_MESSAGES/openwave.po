@@ -586,3 +586,19 @@ msgstr "복원"
 msgctxt "OpenWave"
 msgid "Confirm delete"
 msgstr "삭제 확인"
+
+msgctxt "OpenWave"
+msgid "Update channel"
+msgstr "업데이트 채널"
+
+msgctxt "OpenWave"
+msgid "Stable"
+msgstr "안정 버전"
+
+msgctxt "OpenWave"
+msgid "Release candidate"
+msgstr "릴리스 후보"
+
+msgctxt "OpenWave"
+msgid "Beta"
+msgstr "베타"

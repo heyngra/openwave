@@ -3,11 +3,14 @@ use std::process::Command;
 
 use semver::Version;
 
+use channel::Channel;
 use update_notes::{NOTE_LINES, first_lines};
-use versions::Channel;
 
 mod artifacts;
 mod candidate;
+#[path = "../../src/updater/channel.rs"]
+#[allow(dead_code)] // The settings names are only used by the app.
+mod channel;
 mod checks;
 mod github;
 mod notes;
@@ -269,22 +272,25 @@ struct ChannelChange {
     result: &'static str,
 }
 
-/// The in-app updater reads GitHub's latest release, which is never a prerelease.
 fn simulation(repo: &Repo, v: &Version, local: bool) -> Vec<ChannelChange> {
     let published = if local { &repo.local } else { &repo.remote };
-    let prev = versions::latest(published, Channel::Stable);
-    let eligible = v.pre.is_empty();
-    let newer = eligible && prev.is_none_or(|p| v > p);
-    let before = prev.map_or_else(|| "none".into(), ToString::to_string);
-    let after = if newer { v.to_string() } else { before.clone() };
-    let result = if newer {
-        "update"
-    } else if eligible {
-        "superseded"
-    } else {
-        "unchanged"
-    };
-    vec![ChannelChange { channel: "In-app updater", before, after, result }]
+    let mut lines = vec![];
+    for channel in Channel::ALL {
+        let prev = published.iter().filter(|p| channel.takes(&p.to_string())).max();
+        let eligible = channel.takes(&v.to_string());
+        let newer = eligible && prev.is_none_or(|p| v > p);
+        let before = prev.map_or_else(|| "none".into(), ToString::to_string);
+        let after = if newer { v.to_string() } else { before.clone() };
+        let result = if newer {
+            "update"
+        } else if eligible {
+            "superseded"
+        } else {
+            "unchanged"
+        };
+        lines.push(ChannelChange { channel: versions::label(channel), before, after, result });
+    }
+    lines
 }
 
 fn display_plan(repo: &Repo, opts: &Options, target: &Version, body: &str) {
@@ -293,7 +299,12 @@ fn display_plan(repo: &Repo, opts: &Options, target: &Version, body: &str) {
         let last = |tags: &[Version]| {
             versions::latest(tags, c).map_or_else(|| "none".into(), |v| format!("v{v}"))
         };
-        println!("{}: local {}, remote {}", c.label(), last(&repo.local), last(&repo.remote));
+        println!(
+            "{}: local {}, remote {}",
+            versions::label(c),
+            last(&repo.local),
+            last(&repo.remote)
+        );
     }
     println!("\n{body}\n\nUpdate card for OpenWave {target}");
     for line in first_lines(body, NOTE_LINES) {

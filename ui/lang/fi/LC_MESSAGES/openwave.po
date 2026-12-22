@@ -586,3 +586,19 @@ msgstr "Palauta"
 msgctxt "OpenWave"
 msgid "Confirm delete"
 msgstr "Vahvista poisto"
+
+msgctxt "OpenWave"
+msgid "Update channel"
+msgstr "Päivityskanava"
+
+msgctxt "OpenWave"
+msgid "Stable"
+msgstr "Vakaa"
+
+msgctxt "OpenWave"
+msgid "Release candidate"
+msgstr "Julkaisuehdokas"
+
+msgctxt "OpenWave"
+msgid "Beta"
+msgstr "Beta"

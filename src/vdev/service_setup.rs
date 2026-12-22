@@ -113,6 +113,11 @@ fn read_value(database: MSIHANDLE, sql: PCWSTR) -> Result<String, String> {
     String::from_utf16(&value[..length as usize]).map_err(|error| error.to_string())
 }
 
+/// Windows Installer versions have no beta or rc suffix.
+fn msi_version(version: &str) -> &str {
+    version.split_once('-').map_or(version, |(numbers, _)| numbers)
+}
+
 fn validate_msi(path: &Path, product: Option<&Product>, version: &str) -> Result<(), String> {
     let path = HSTRING::from(path.as_os_str());
     let mut database = MsiHandle(MSIHANDLE(0));
@@ -127,7 +132,7 @@ fn validate_msi(path: &Path, product: Option<&Product>, version: &str) -> Result
             database.0,
             w!("SELECT `Value` FROM `Property` WHERE `Property`='ProductVersion'"),
         )
-        .is_ok_and(|actual| actual == version)
+        .is_ok_and(|actual| actual == msi_version(version))
         && product.is_none_or(|product| {
             read_value(
                 database.0,
@@ -157,8 +162,10 @@ fn setup_source(
     product: Option<&Product>,
     version: &str,
 ) -> Result<(PathBuf, Option<tempfile::TempDir>), String> {
-    if version.split('.').count() != 3
-        || !version.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.')
+    let numbers = msi_version(version);
+    if numbers.split('.').count() != 3
+        || !numbers.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.')
+        || (numbers != version && crate::updater::Channel::of(version).is_none())
     {
         return Err("Invalid OpenWave version".into());
     }
@@ -218,10 +225,14 @@ impl Change {
                     Self::AddFeature(product) => Some(product),
                     _ => None,
                 };
+                let running = env!("CARGO_PKG_VERSION");
+                // An installed beta or rc only records its numbers, but its release
+                // is tagged with the full version this build carries.
                 let version = product
                     .map(|product| product.info(INSTALLPROPERTY_VERSIONSTRING))
                     .transpose()?
-                    .unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());
+                    .filter(|installed| installed != msi_version(running))
+                    .unwrap_or_else(|| running.into());
                 let (path, temporary) = setup_source(product, &version)?;
                 let lock = open_setup(&path).map_err(|error| error.to_string())?;
                 validate_msi(&path, product, &version)?;

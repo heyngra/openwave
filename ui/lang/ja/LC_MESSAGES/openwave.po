@@ -586,3 +586,19 @@ msgstr "復元"
 msgctxt "OpenWave"
 msgid "Confirm delete"
 msgstr "削除を確定"
+
+msgctxt "OpenWave"
+msgid "Update channel"
+msgstr "更新チャンネル"
+
+msgctxt "OpenWave"
+msgid "Stable"
+msgstr "安定版"
+
+msgctxt "OpenWave"
+msgid "Release candidate"
+msgstr "リリース候補"
+
+msgctxt "OpenWave"
+msgid "Beta"
+msgstr "ベータ版"

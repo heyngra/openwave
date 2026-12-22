@@ -123,6 +123,8 @@ pub struct Settings {
     #[serde(default)]
     pub ui_language: String,
     #[serde(default)]
+    pub update_channel: String,
+    #[serde(default)]
     pub ui_reduce_motion: bool,
     #[serde(default = "default_true")]
     pub ui_hide_on_close: bool,
@@ -207,6 +209,7 @@ impl Default for Settings {
             stream_deck_enabled: false,
             ui_light: false,
             ui_language: String::new(),
+            update_channel: String::new(),
             ui_reduce_motion: false,
             ui_hide_on_close: true,
             keep_kernel_mix_on_quit: false,

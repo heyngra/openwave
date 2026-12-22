@@ -586,3 +586,19 @@ msgstr "Gendan"
 msgctxt "OpenWave"
 msgid "Confirm delete"
 msgstr "Bekræft sletning"
+
+msgctxt "OpenWave"
+msgid "Update channel"
+msgstr "Opdateringskanal"
+
+msgctxt "OpenWave"
+msgid "Stable"
+msgstr "Stabil"
+
+msgctxt "OpenWave"
+msgid "Release candidate"
+msgstr "Udgivelseskandidat"
+
+msgctxt "OpenWave"
+msgid "Beta"
+msgstr "Beta"

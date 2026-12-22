@@ -413,6 +413,9 @@ export global SettingsState {
         has-notes-link: false,
     };
 
+    in-out property <int> update-channel;
+    callback set-update-channel(int);
+
     in-out property <bool> modal-open: false;
     in-out property <string> modal-title: "";
     in-out property <string> modal-body: "";
