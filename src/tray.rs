@@ -5,8 +5,12 @@ use std::cell::Cell;
 use std::os::windows::ffi::OsStrExt;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE, HINSTANCE, HWND,
-    LPARAM, LRESULT, POINT, WPARAM,
+    LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{GetWindowRgnBox, RGN_ERROR};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
@@ -18,15 +22,16 @@ use windows::Win32::UI::Shell::{
     RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GetCursorPos, GetSystemMetrics, HICON,
-    ICON_BIG, ICON_SMALL, IDI_APPLICATION, IMAGE_ICON, IsIconic, IsWindowVisible, LR_SHARED,
-    LoadIconW, LoadImageW, MF_STRING, PBT_APMRESUMEAUTOMATIC, PostMessageW, RegisterWindowMessageW,
-    SIZE_MINIMIZED, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SendMessageW, SetForegroundWindow, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    WM_APP, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_NCDESTROY, WM_NULL, WM_POWERBROADCAST, WM_SETICON,
-    WM_SIZE,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, EnumWindows, FindWindowW, GWL_EXSTYLE, GetCursorPos,
+    GetSystemMetrics, GetWindowLongPtrW, HICON, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IMAGE_ICON,
+    IsIconic, IsWindowVisible, LR_SHARED, LoadIconW, LoadImageW, MF_STRING, PBT_APMRESUMEAUTOMATIC,
+    PostMessageW, RegisterWindowMessageW, SIZE_MINIMIZED, SM_CXICON, SM_CXSMICON, SM_CYICON,
+    SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, ShowWindow,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_LBUTTONDBLCLK,
+    WM_NCDESTROY, WM_NULL, WM_POWERBROADCAST, WM_SETICON, WM_SIZE, WS_EX_LAYERED,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{BOOL, PCWSTR, w};
 
 const ID: usize = 1;
 const APP_ICON_RESOURCE_ID: u16 = 1;
@@ -232,9 +237,165 @@ impl Tray {
         unsafe { IsWindowVisible(self.window).as_bool() && !IsIconic(self.window).as_bool() }
     }
 
+    /// Whether other windows hide every part of this one.
+    pub fn is_covered(&self) -> bool {
+        is_covered(self.window)
+    }
+
     pub fn display_refresh_hz(&self) -> u32 {
         monitor_refresh_hz(Some(self.window))
     }
+}
+
+fn is_covered(window: HWND) -> bool {
+    let Some(bounds) = frame_bounds(window) else { return false };
+    let mut search = CoverSearch { window, exposed: vec![bounds] };
+    // Stopping the enumeration early is reported as an error.
+    let _ = unsafe {
+        EnumWindows(Some(cover_window), LPARAM(&mut search as *mut CoverSearch as isize))
+    };
+    search.exposed.is_empty()
+}
+
+struct CoverSearch {
+    window: HWND,
+    exposed: Vec<RECT>,
+}
+
+/// Visits windows from the top down and removes what each one hides, until it reaches ours.
+unsafe extern "system" fn cover_window(window: HWND, data: LPARAM) -> BOOL {
+    let search = unsafe { &mut *(data.0 as *mut CoverSearch) };
+    if window == search.window {
+        return false.into();
+    }
+    if is_opaque(window)
+        && let Some(cover) = frame_bounds(window)
+    {
+        search.exposed =
+            search.exposed.iter().flat_map(|&rect| subtract_rect(rect, cover)).collect();
+    }
+    (!search.exposed.is_empty()).into()
+}
+
+/// Windows that could show what is behind them do not count as covering anything.
+fn is_opaque(window: HWND) -> bool {
+    let see_through = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
+    let mut cloaked = 0u32;
+    let mut shape = RECT::default();
+    unsafe {
+        IsWindowVisible(window).as_bool()
+            && !IsIconic(window).as_bool()
+            && GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & see_through.0 == 0
+            && GetWindowRgnBox(window, &mut shape) == RGN_ERROR
+            && DwmGetWindowAttribute(
+                window,
+                DWMWA_CLOAKED,
+                (&mut cloaked as *mut u32).cast(),
+                size_of::<u32>() as u32,
+            )
+            .is_ok()
+            && cloaked == 0
+    }
+}
+
+/// The window's visible frame, without the invisible resize borders.
+fn frame_bounds(window: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        )
+    }
+    .ok()?;
+    (rect.left < rect.right && rect.top < rect.bottom).then_some(rect)
+}
+
+/// The parts of `rect` outside `cover`: above, below, left and right of it.
+fn subtract_rect(rect: RECT, cover: RECT) -> impl Iterator<Item = RECT> {
+    let top = cover.top.clamp(rect.top, rect.bottom);
+    let bottom = cover.bottom.clamp(top, rect.bottom);
+    let left = cover.left.clamp(rect.left, rect.right);
+    let right = cover.right.clamp(left, rect.right);
+    [
+        RECT { bottom: top, ..rect },
+        RECT { top: bottom, ..rect },
+        RECT { top, bottom, right: left, ..rect },
+        RECT { top, bottom, left: right, ..rect },
+    ]
+    .into_iter()
+    .filter(|part| part.left < part.right && part.top < part.bottom)
+}
+
+#[test]
+#[ignore = "briefly opens windows on the desktop"]
+fn finds_real_windows_covering_another() -> windows::core::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_POPUP,
+        WS_VISIBLE,
+    };
+    let open = |style: WINDOW_EX_STYLE, x, width| unsafe {
+        let style = style | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+        let visible = WS_POPUP | WS_VISIBLE;
+        let class = w!("STATIC");
+        CreateWindowExW(style, class, None, visible, x, 200, width, 200, None, None, None, None)
+    };
+    let normal = WINDOW_EX_STYLE::default();
+    let window = open(normal, 200, 200)?;
+    let covered_by = |covers: &[(WINDOW_EX_STYLE, i32, i32)]| -> windows::core::Result<bool> {
+        let covers = covers
+            .iter()
+            .map(|&(style, x, width)| open(style, x, width))
+            .collect::<windows::core::Result<Vec<_>>>()?;
+        let covered = is_covered(window);
+        for cover in covers {
+            unsafe { DestroyWindow(cover)? };
+        }
+        Ok(covered)
+    };
+    assert!(!covered_by(&[])?);
+    assert!(covered_by(&[(normal, 200, 200)])?);
+    assert!(covered_by(&[(normal, 200, 100), (normal, 300, 100)])?);
+    assert!(!covered_by(&[(normal, 200, 199)])?);
+    assert!(!covered_by(&[(WS_EX_LAYERED, 200, 200)])?);
+    assert!(!covered_by(&[])?);
+    let started = std::time::Instant::now();
+    for _ in 0..100 {
+        is_covered(window);
+    }
+    eprintln!("Cover check: {:?}", started.elapsed() / 100);
+    Ok(())
+}
+
+#[test]
+fn window_is_covered_only_when_nothing_is_exposed() {
+    let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+    let exposed = |covers: &[RECT]| {
+        covers.iter().fold(vec![rect(0, 0, 100, 100)], |exposed, &cover| {
+            exposed.into_iter().flat_map(|part| subtract_rect(part, cover)).collect()
+        })
+    };
+    let area = |covers: &[RECT]| {
+        exposed(covers).iter().map(|r| (r.right - r.left) * (r.bottom - r.top)).sum::<i32>()
+    };
+    assert_eq!(area(&[]), 10_000);
+    assert_eq!(area(&[rect(0, 0, 100, 100)]), 0);
+    assert_eq!(area(&[rect(-10, -10, 200, 200)]), 0);
+    assert_eq!(area(&[rect(0, 0, 100, 99)]), 100);
+    assert_eq!(area(&[rect(25, 25, 75, 75)]), 7_500);
+    for outside in [
+        rect(100, 0, 200, 100),
+        rect(-50, 0, 0, 100),
+        rect(0, -50, 100, 0),
+        rect(0, 100, 100, 200),
+        rect(150, 150, 200, 200),
+    ] {
+        assert_eq!(area(&[outside]), 10_000);
+    }
+    assert_eq!(area(&[rect(0, 0, 60, 100), rect(40, 0, 100, 100)]), 0);
+    assert_eq!(area(&[rect(0, 0, 50, 100), rect(51, 0, 100, 100)]), 100);
 }
 
 pub fn primary_refresh_hz() -> u32 {
