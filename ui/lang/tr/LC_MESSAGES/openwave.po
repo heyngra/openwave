@@ -630,3 +630,59 @@ msgstr "Kazanç"
 msgctxt "OpenWave"
 msgid "Cutoff"
 msgstr "Kesim frekansı"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "Ön ayar"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "Ön ayar yok"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "Farklı kaydet"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "Ön ayar adı"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "Kaydedilmemiş değişiklikler"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "Bu ön ayarı yüklemek kaydedilmemiş ayarların yerini alır."
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "Vazgeç"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "Kullanan: {}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "Çoğalt"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "Dışa aktar"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "Bu ön ayar silinsin mi? Kanallar seslerini korur."
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "Ön ayarlar"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "Tümünü dışa aktar"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "Henüz kayıtlı ön ayar yok."

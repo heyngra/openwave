@@ -630,3 +630,59 @@ msgstr "Förstärkning"
 msgctxt "OpenWave"
 msgid "Cutoff"
 msgstr "Gränsfrekvens"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "Förinställning"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "Ingen förinställning"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "Spara som"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "Förinställningens namn"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "Osparade ändringar"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "Att läsa in denna förinställning ersätter inställningar som inte sparats."
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "Förkasta"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "Används av {}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "Duplicera"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "Exportera"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "Ta bort förinställningen? Kanalerna behåller sitt ljud."
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "Förinställningar"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "Exportera alla"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "Inga förinställningar sparade ännu."

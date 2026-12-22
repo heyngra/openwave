@@ -630,3 +630,59 @@ msgstr "增益"
 msgctxt "OpenWave"
 msgid "Cutoff"
 msgstr "截止频率"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "预设"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "无预设"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "另存为"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "预设名称"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "未保存的更改"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "加载此预设将替换尚未保存的设置。"
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "放弃"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "使用者：{}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "复制"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "导出"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "删除此预设？各声道的声音保持不变。"
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "预设列表"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "全部导出"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "尚未保存任何预设。"

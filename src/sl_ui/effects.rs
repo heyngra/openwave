@@ -2,6 +2,8 @@ use super::*;
 use crate::plugins;
 use openwave::builtin_dsp::{BuiltinEffectConfig, DetectorMode, EqPreset};
 mod eq;
+mod presets;
+use crate::config::config_path as openwave_config_path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 type Reply<T> = Receiver<Result<T, String>>;
@@ -17,6 +19,7 @@ pub(crate) struct RackActions {
     pending: Option<Pending>,
     clipboard: Option<plugins::SavedEffect>,
     error: Option<String>,
+    presets: presets::Store,
 }
 
 impl RackActions {
@@ -169,6 +172,7 @@ pub(super) fn wire_callbacks(window: &MainWindow, mixer: &Rc<RefCell<Mixer>>) {
     });
 
     eq::wire_callbacks(window, mixer);
+    presets::wire_callbacks(window, mixer);
 
     let m = mixer.clone();
     fx.on_set_parameter(move |param, position| {
@@ -397,6 +401,7 @@ pub(super) fn sync(window: &MainWindow, m: &Mixer, models: &UiModels, ch: usize)
     fx.set_voice_auto_makeup(m.config.speech_auto_makeup);
 
     eq::show(&fx, &dsp.eq);
+    presets::show(window, m);
 
     fx.set_comp_on(dsp.compressor.enabled);
     fx.set_comp_thresh(EffectParam::CompressorThreshold.position(dsp.compressor.threshold_db));

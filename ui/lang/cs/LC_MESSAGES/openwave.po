@@ -630,3 +630,59 @@ msgstr "Zisk"
 msgctxt "OpenWave"
 msgid "Cutoff"
 msgstr "Mezní frekvence"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "Předvolba"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "Bez předvolby"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "Uložit jako"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "Název předvolby"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "Neuložené změny"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "Načtení této předvolby nahradí neuložená nastavení."
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "Zahodit"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "Používá: {}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "Duplikovat"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "Exportovat"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "Smazat tuto předvolbu? Kanály si zachovají svůj zvuk."
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "Předvolby"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "Exportovat vše"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "Zatím nejsou uloženy žádné předvolby."

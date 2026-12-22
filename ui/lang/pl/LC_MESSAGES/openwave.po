@@ -630,3 +630,59 @@ msgstr "Wzmocnienie"
 msgctxt "OpenWave"
 msgid "Cutoff"
 msgstr "Odcięcie"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "Ustawienie"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "Brak ustawienia"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "Zapisz jako"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "Nazwa ustawienia"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "Niezapisane zmiany"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "Wczytanie tego ustawienia zastąpi niezapisane zmiany."
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "Odrzuć"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "Używane przez: {}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "Duplikuj"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "Eksportuj"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "Usunąć to ustawienie? Kanały zachowają brzmienie."
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "Ustawienia zapisane"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "Eksportuj wszystko"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "Brak zapisanych ustawień."

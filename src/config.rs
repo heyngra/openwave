@@ -134,6 +134,8 @@ pub struct Settings {
     pub hidden_channels: [bool; CHANNELS.len()],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_slots: Vec<CaptureSlot>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub preset_links: std::collections::BTreeMap<String, u64>,
     /// Whether the strips currently hold the mutes used without the Elgato driver.
     #[serde(default)]
     universal_mutes: bool,
@@ -229,6 +231,7 @@ impl Default for Settings {
             keep_kernel_mix_on_quit: false,
             hidden_channels: [false; CHANNELS.len()],
             capture_slots: Vec::new(),
+            preset_links: Default::default(),
             universal_mutes: false,
         }
     }

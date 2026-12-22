@@ -630,3 +630,59 @@ msgstr "ゲイン"
 msgctxt "OpenWave"
 msgid "Cutoff"
 msgstr "カットオフ"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "プリセット"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "プリセットなし"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "名前を付けて保存"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "プリセット名"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "未保存の変更"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "このプリセットを読み込むと、未保存の設定は置き換えられます。"
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "破棄"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "使用中: {}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "複製"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "エクスポート"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "このプリセットを削除しますか？チャンネルの音はそのままです。"
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "プリセット一覧"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "すべてエクスポート"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "保存されたプリセットはまだありません。"

@@ -630,3 +630,59 @@ msgstr "Versterking"
 msgctxt "OpenWave"
 msgid "Cutoff"
 msgstr "Afsnijfrequentie"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "Voorinstelling"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "Geen voorinstelling"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "Opslaan als"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "Naam van voorinstelling"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "Niet-opgeslagen wijzigingen"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "Deze voorinstelling laden vervangt instellingen die niet zijn opgeslagen."
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "Negeren"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "Gebruikt door {}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "Dupliceren"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "Exporteren"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "Deze voorinstelling verwijderen? Kanalen behouden hun geluid."
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "Voorinstellingen"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "Alles exporteren"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "Nog geen voorinstellingen opgeslagen."

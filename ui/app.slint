@@ -1,5 +1,5 @@
 import { Theme, ThemeMode } from "theme.slint";
-import { Ui, Page, EffectModule, EffectBus, EffectParam, EqParam, EqBandRow, WindowActions, TrayCommand, MixerState, MicState, EffectsState, AppsState, SettingsState, ChannelRow, MeterRow, AppIconItem, VstRow, AppSessionRow, AppColumnRow } from "state.slint";
+import { Ui, Page, EffectModule, EffectBus, EffectParam, EqParam, EqBandRow, PresetSheet, PresetRow, WindowActions, TrayCommand, MixerState, MicState, EffectsState, AppsState, SettingsState, ChannelRow, MeterRow, AppIconItem, VstRow, AppSessionRow, AppColumnRow } from "state.slint";
 import { Icons } from "icons.slint";
 import { TitleBar, Banner, Toast } from "shell/shell.slint";
 import { MixerPage } from "mixer/mixer.slint";
@@ -13,7 +13,7 @@ import { Button, ButtonKind } from "components/basics.slint";
 
 export {
     Theme, ThemeMode,
-    Ui, Page, EffectModule, EffectBus, EffectParam, EqParam, EqBandRow, WindowActions, TrayCommand, Icons,
+    Ui, Page, EffectModule, EffectBus, EffectParam, EqParam, EqBandRow, PresetSheet, PresetRow, WindowActions, TrayCommand, Icons,
     MixerState, MicState, EffectsState, AppsState, SettingsState,
     ChannelRow, MeterRow, AppIconItem, VstRow, AppSessionRow, AppColumnRow,
     MiniMixerWindow,
@@ -32,6 +32,10 @@ export component MainWindow inherits Window {
 
     FocusScope {
         key-pressed(event) => {
+            if event.text == Key.Escape && Ui.page == Page.effects && EffectsState.preset-sheet != PresetSheet.none {
+                EffectsState.preset-close();
+                return accept;
+            }
             if event.text == Key.Escape && Ui.sheet-open {
                 Ui.sheet-open = false;
                 return accept;

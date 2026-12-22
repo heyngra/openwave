@@ -1,10 +1,11 @@
 import { LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
-import { Ui, Page, SettingsState, EffectModule, EffectParam, EffectBus, MixerState, MicState, EffectsState, VstRow } from "../state.slint";
+import { Ui, Page, SettingsState, EffectModule, EffectParam, EffectBus, MixerState, MicState, EffectsState, VstRow, PresetSheet } from "../state.slint";
 import { Icon, Panel, Chip, Toggle, Seg, Slider, Button, ButtonKind, Divider } from "../components/basics.slint";
 import { HMeter } from "../components/audio.slint";
 import { EqGraph, EqBandControls } from "equalizer.slint";
+import { PresetBar, PresetDialogs } from "presets.slint";
 
 component EffectCard inherits Rectangle {
     in property <string> name;
@@ -113,6 +114,8 @@ export component EffectsPage inherits Rectangle {
                 clicked => { EffectsState.toggle-bypass-all(!EffectsState.bypass-all); }
             }
         }
+
+        PresetBar { }
 
         Flickable {
             vertical-stretch: 0;
@@ -379,6 +382,7 @@ export component EffectsPage inherits Rectangle {
             }
         }
     }
+    if EffectsState.preset-sheet != PresetSheet.none: PresetDialogs { }
     if root.library: Rectangle {
         background: Theme.scrim.with-alpha(0.55);
         TouchArea { clicked => { root.library = false; } }

@@ -630,3 +630,59 @@ msgstr "Ganancia"
 msgctxt "OpenWave"
 msgid "Cutoff"
 msgstr "Corte"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "Ajuste preestablecido"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "Sin ajuste"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "Guardar como"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "Nombre del ajuste"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "Cambios sin guardar"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "Cargar este ajuste reemplaza la configuración no guardada."
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "Descartar"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "Usado por {}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "Duplicar"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "Exportar"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "¿Eliminar este ajuste? Los canales conservan su sonido."
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "Ajustes preestablecidos"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "Exportar todo"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "Aún no hay ajustes guardados."

@@ -630,3 +630,59 @@ msgstr "Vahvistus"
 msgctxt "OpenWave"
 msgid "Cutoff"
 msgstr "Rajataajuus"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "Esiasetus"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "Ei esiasetusta"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "Tallenna nimellä"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "Esiasetuksen nimi"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "Tallentamattomat muutokset"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "Tämän esiasetuksen lataaminen korvaa tallentamattomat asetukset."
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "Hylkää"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "Käytössä: {}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "Monista"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "Vie"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "Poistetaanko esiasetus? Kanavien ääni säilyy."
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "Esiasetukset"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "Vie kaikki"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "Esiasetuksia ei ole vielä tallennettu."

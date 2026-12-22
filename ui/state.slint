@@ -24,6 +24,16 @@ export struct EqBandRow {
     q-label: string,
 }
 
+export enum PresetSheet { none, save-as, manage, unsaved }
+
+export struct PresetRow {
+    name: string,
+    gate: bool,
+    eq: bool,
+    compressor: bool,
+    used-by: string,
+}
+
 export struct AppIconItem {
     name: string,
     icon: image,
@@ -308,6 +318,24 @@ export global EffectsState {
     in property <bool> eq-full;
     in-out property <int> eq-band: 0;
     in-out property <int> eq-focus: -2;
+    in property <[string]> preset-names;
+    in property <int> preset-index;
+    in property <bool> preset-dirty;
+    in property <[PresetRow]> preset-rows;
+    in property <string> preset-message;
+    in-out property <PresetSheet> preset-sheet: PresetSheet.none;
+    callback preset-pick(int);
+    callback preset-save();
+    callback preset-open(PresetSheet);
+    callback preset-close();
+    callback preset-discard();
+    callback preset-keep();
+    callback preset-save-as(string, bool, bool, bool);
+    callback preset-rename(int, string);
+    callback preset-duplicate(int);
+    callback preset-delete(int);
+    callback preset-export(int);
+    callback preset-import();
     callback eq-drag(int, float, float);
     callback eq-nudge(int, int, int, int, bool);
     callback eq-set-param(int, EqParam, float);

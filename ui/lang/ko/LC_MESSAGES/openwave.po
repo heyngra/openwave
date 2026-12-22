@@ -630,3 +630,59 @@ msgstr "게인"
 msgctxt "OpenWave"
 msgid "Cutoff"
 msgstr "차단 주파수"
+
+msgctxt "OpenWave"
+msgid "Preset"
+msgstr "프리셋"
+
+msgctxt "OpenWave"
+msgid "No preset"
+msgstr "프리셋 없음"
+
+msgctxt "OpenWave"
+msgid "Save as"
+msgstr "다른 이름으로 저장"
+
+msgctxt "OpenWave"
+msgid "Preset name"
+msgstr "프리셋 이름"
+
+msgctxt "OpenWave"
+msgid "Unsaved changes"
+msgstr "저장하지 않은 변경 사항"
+
+msgctxt "OpenWave"
+msgid "Loading this preset replaces settings that have not been saved."
+msgstr "이 프리셋을 불러오면 저장하지 않은 설정이 대체됩니다."
+
+msgctxt "OpenWave"
+msgid "Discard"
+msgstr "버리기"
+
+msgctxt "OpenWave"
+msgid "Used by {}"
+msgstr "사용 중: {}"
+
+msgctxt "OpenWave"
+msgid "Duplicate"
+msgstr "복제"
+
+msgctxt "OpenWave"
+msgid "Export"
+msgstr "내보내기"
+
+msgctxt "OpenWave"
+msgid "Delete this preset? Channels keep their sound."
+msgstr "이 프리셋을 삭제할까요? 채널의 소리는 그대로입니다."
+
+msgctxt "OpenWave"
+msgid "Presets"
+msgstr "프리셋 목록"
+
+msgctxt "OpenWave"
+msgid "Export all"
+msgstr "모두 내보내기"
+
+msgctxt "OpenWave"
+msgid "No presets saved yet."
+msgstr "저장된 프리셋이 없습니다."
