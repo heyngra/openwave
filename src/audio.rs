@@ -9,7 +9,7 @@ use openwave::realtime::{AudioThreadGuard, HighResTimer};
 use openwave::resampler::AdaptiveRingBuffer;
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -44,6 +44,9 @@ const QUEUE_CAPACITY_MS: usize = 40;
 const LOW_LATENCY_TARGET_MS: usize = 4;
 const MAX_TARGET_MS: usize = 20;
 const JITTER_MARGIN_MS: usize = 2;
+/// Enough when the device itself wakes the loop, instead of the loop polling every millisecond.
+const EVENT_JITTER_MARGIN_MS: usize = 1;
+const MAX_WAKE_EVENTS: usize = 15;
 const MIN_QUEUE_FRAMES: usize = 16;
 const MIN_POLL_DELAY: Duration = Duration::from_micros(250);
 
@@ -889,7 +892,7 @@ fn run_audio_session(
                     if let Some(render) = render {
                         output
                             .playback_buf
-                            .set_virtual_target(buffers.sample_rate, Some(render.target_frames));
+                            .set_playback_target(buffers.sample_rate, Some(render.target()));
                         custom_playback.insert(output.id.clone(), (dev_id.to_owned(), render));
                     }
                 }
@@ -961,11 +964,11 @@ fn run_audio_session(
                 .as_ref()
                 .or(virtual_headphones.as_ref())
                 .filter(|_| ultra_low_latency)
-                .map(|render| render.target_frames);
+                .map(Render::target);
             let stream_target = stream_playback
                 .as_ref()
                 .filter(|_| ultra_low_latency)
-                .map(|(_, render)| render.target_frames);
+                .map(|(_, render)| render.target());
             for input in &mut mixer.inputs {
                 if reopen {
                     input.monitor.clear();
@@ -973,8 +976,8 @@ fn run_audio_session(
                 if stream_change.is_some() {
                     input.stream_playback.clear();
                 }
-                input.monitor.set_virtual_target(buffers.sample_rate, monitor_target);
-                input.stream_playback.set_virtual_target(buffers.sample_rate, stream_target);
+                input.monitor.set_playback_target(buffers.sample_rate, monitor_target);
+                input.stream_playback.set_playback_target(buffers.sample_rate, stream_target);
             }
         }
         let exclusive_sound_check = sound_check.state == sound_check::State::Playing
@@ -1277,7 +1280,21 @@ fn run_audio_session(
         } else {
             Duration::from_millis(if ui_visible { 4 } else { 8 })
         };
-        timer.sleep_or_event(delay, wake.map(|event| event.0.as_handle()));
+        let mut events = [HANDLE::default(); MAX_WAKE_EVENTS];
+        let mut count = 0;
+        let renders = [&monitor, &virtual_headphones].into_iter().flatten();
+        let renders = renders
+            .chain(stream_playback.as_ref().map(|(_, render)| render))
+            .chain(external.iter().flatten().map(|(_, render)| render))
+            .chain(custom_playback.values().map(|(_, render)| render))
+            .filter_map(|render| render.event.as_ref().map(|event| HANDLE(event.as_handle().0)));
+        for (slot, event) in
+            events.iter_mut().zip(wake.map(AudioEvent::raw).into_iter().chain(renders))
+        {
+            *slot = event;
+            count += 1;
+        }
+        timer.sleep_or_events(delay, &events[..count]);
     }
 }
 
@@ -1622,6 +1639,16 @@ impl DriftBuffer {
         let target =
             period.map_or(maximum, |frames| frames + frames_for_ms(rate, JITTER_MARGIN_MS));
         self.set_prime_frames(target.clamp(minimum, maximum));
+    }
+
+    fn set_playback_target(&mut self, rate: usize, target: Option<PlaybackTarget>) {
+        match target {
+            Some(PlaybackTarget { frames, event_driven: true }) => {
+                let margin = frames_for_ms(rate, EVENT_JITTER_MARGIN_MS);
+                self.set_prime_frames((frames + margin).min(frames_for_ms(rate, MAX_TARGET_MS)));
+            }
+            _ => self.set_virtual_target(rate, target.map(|target| target.frames)),
+        }
     }
 
     fn reset_forward(&mut self, rate: usize, capture: Option<usize>, render: usize) {
@@ -2299,9 +2326,17 @@ fn scale_float(mix: &mut [[f32; 2]], master: f32) -> [f32; 2] {
     peak
 }
 
+#[derive(Clone, Copy)]
+struct PlaybackTarget {
+    frames: usize,
+    event_driven: bool,
+}
+
 struct Render {
     render: AudioRenderClient,
     client: AudioClient,
+    /// Signalled by the device each time it needs more audio.
+    event: Option<wasapi::Handle>,
     format: RenderFormat,
     exclusive: bool,
     mode_label: &'static str,
@@ -2311,6 +2346,13 @@ struct Render {
 }
 
 impl Render {
+    fn target(&self) -> PlaybackTarget {
+        PlaybackTarget {
+            frames: self.target_frames,
+            event_driven: self.event.is_some(),
+        }
+    }
+
     fn restart_forward(mut self) -> Option<Self> {
         self.mix.fill([0.0; 2]);
         self.render.write_to_device(self.format.bytes(&self.mix), None).ok()?;
@@ -2342,6 +2384,7 @@ impl Render {
         Ok(Self {
             render,
             client,
+            event: None,
             format: RenderFormat::Float32,
             exclusive: false,
             mode_label: "Shared",
@@ -2364,14 +2407,13 @@ impl Render {
             }
             let _ = client.set_properties(props);
             let Some(period) =
-                init_low_latency_shared(&mut client, buffers.sample_rate, TimingMode::Polling)
+                init_low_latency_shared(&mut client, buffers.sample_rate, TimingMode::Events)
             else {
                 continue;
             };
             let buf_frames = client.get_buffer_size()? as usize;
-            let target_frames = period
-                .max(frames_for_ms(buffers.sample_rate, LOW_LATENCY_TARGET_MS))
-                .clamp(1, buf_frames);
+            let target_frames = period.clamp(1, buf_frames);
+            let event = client.set_get_eventhandle()?;
             let render = client.get_audiorenderclient()?;
             let mix = vec![[0.0; 2]; target_frames];
             render.write_to_device(RenderFormat::Float32.bytes(&mix), None)?;
@@ -2379,6 +2421,7 @@ impl Render {
             return Ok(Self {
                 render,
                 client,
+                event: Some(event),
                 format: RenderFormat::Float32,
                 exclusive: false,
                 mode_label: if raw { "ULL IAudioClient3 Raw" } else { "ULL IAudioClient3" },
@@ -2440,6 +2483,7 @@ impl Render {
             return Ok(Self {
                 render,
                 client,
+                event: None,
                 format: render_fmt,
                 exclusive: true,
                 mode_label: if ultra_low_latency { "ULL Exclusive" } else { "Exclusive" },

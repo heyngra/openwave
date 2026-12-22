@@ -1,4 +1,3 @@
-use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -11,7 +10,6 @@ use windows::Win32::System::Threading::{
     PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
     ProcessPowerThrottling, SetPriorityClass, SetProcessInformation, SetThreadPriority,
     SetWaitableTimerEx, THREAD_PRIORITY_TIME_CRITICAL, TIMER_ALL_ACCESS, WaitForMultipleObjects,
-    WaitForSingleObject,
 };
 use windows_core::{PCWSTR, w};
 
@@ -115,10 +113,11 @@ impl HighResTimer {
     }
 
     pub fn sleep(&self, duration: Duration) {
-        self.sleep_or_event(duration, None);
+        self.sleep_or_events(duration, &[]);
     }
 
-    pub fn sleep_or_event(&self, duration: Duration, event: Option<BorrowedHandle<'_>>) {
+    /// Sleeps until any of the events is signalled. Events past the first 15 are ignored.
+    pub fn sleep_or_events(&self, duration: Duration, events: &[HANDLE]) {
         if duration.is_zero() {
             return;
         }
@@ -128,17 +127,10 @@ impl HighResTimer {
             let armed =
                 unsafe { SetWaitableTimerEx(handle, &due_time, 0, None, None, None, 0) }.is_ok();
             if armed {
-                unsafe {
-                    if let Some(event) = event {
-                        WaitForMultipleObjects(
-                            &[HANDLE(event.as_raw_handle()), handle],
-                            false,
-                            INFINITE,
-                        );
-                    } else {
-                        WaitForSingleObject(handle, INFINITE);
-                    }
-                }
+                let mut handles = [handle; 16];
+                let count = events.len().min(handles.len() - 1);
+                handles[..count].copy_from_slice(&events[..count]);
+                unsafe { WaitForMultipleObjects(&handles[..=count], false, INFINITE) };
                 return;
             }
         }

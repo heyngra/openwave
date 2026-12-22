@@ -387,17 +387,17 @@ fn restore_wakes_idle_audio_once_without_restarting_devices() {
 #[test]
 fn audio_commands_wake_the_timer_once_and_preserve_order() {
     let (controls, commands) = Controls::channel();
-    let event = controls.wake.as_ref().unwrap().0.as_handle();
+    let event = controls.wake.as_ref().unwrap().raw();
     let timer = HighResTimer::new();
     controls.send(Control::Monitor(true)).unwrap();
     controls.send(Control::Monitor(false)).unwrap();
     let start = Instant::now();
-    timer.sleep_or_event(Duration::from_secs(1), Some(event));
+    timer.sleep_or_events(Duration::from_secs(1), &[event]);
     assert!(start.elapsed() < Duration::from_millis(500));
     assert!(matches!(commands.try_recv(), Ok(Control::Monitor(true))));
     assert!(matches!(commands.try_recv(), Ok(Control::Monitor(false))));
     let start = Instant::now();
-    timer.sleep_or_event(Duration::from_millis(4), Some(event));
+    timer.sleep_or_events(Duration::from_millis(4), &[event]);
     assert!(start.elapsed() >= Duration::from_millis(2));
     drop(commands);
     assert!(controls.send(Control::Monitor(true)).is_err());
@@ -426,11 +426,14 @@ fn audio_command_wake_latency() {
     for interrupt in [false, true] {
         for _ in 0..50 {
             ready.send(()).unwrap();
-            timer.sleep_or_event(Duration::from_millis(4), interrupt.then(|| wake.0.as_handle()));
+            timer.sleep_or_events(
+                Duration::from_millis(4),
+                interrupt.then(|| wake.raw()).as_slice(),
+            );
             let Control::PauseGainLock(reply) = commands.recv().unwrap() else { unreachable!() };
             reply.send(()).unwrap();
         }
-        timer.sleep_or_event(Duration::from_millis(4), Some(wake.0.as_handle()));
+        timer.sleep_or_events(Duration::from_millis(4), &[wake.raw()]);
     }
     drop(ready);
     for samples in producer.join().unwrap().chunks_mut(50) {
@@ -681,6 +684,67 @@ fn monitor_target_preserves_explicit_outputs_and_resolves_fallback() {
     }
     assert_eq!(MonitorTarget::resolve(None, false, false), Selected(None));
     assert_eq!(MonitorTarget::resolve(None, false, true), Default);
+}
+
+#[test]
+fn event_driven_playback_needs_a_smaller_queue_than_polling() {
+    for rate in [SAMPLE_RATE, 2 * SAMPLE_RATE] {
+        let queue = |frames, event_driven| {
+            let mut queue = DriftBuffer::new(queue_capacity(rate));
+            queue.set_playback_target(rate, Some(PlaybackTarget { frames, event_driven }));
+            queue.prime_frames
+        };
+        for period in [128, 480] {
+            assert_eq!(queue(period, false), (period + rate / 500).max(rate / 250));
+            assert_eq!(queue(period, true), period + rate / 1000);
+        }
+        assert_eq!(queue(rate, true), rate / 50);
+        let mut unset = DriftBuffer::new(queue_capacity(rate));
+        unset.set_playback_target(rate, None);
+        assert_eq!(unset.prime_frames, rate / 50);
+    }
+}
+
+#[test]
+#[ignore = "plays silence to the default output for about 20 seconds"]
+fn live_event_driven_playback_does_not_starve() -> Result<(), Box<dyn std::error::Error>> {
+    wasapi::initialize_mta().ok()?;
+    let _rt_guard = AudioThreadGuard::enter();
+    let device = DeviceEnumerator::new()?.get_default_device(Direction::Render)?;
+    let format = StreamFormat::new(Buffers::default(), SAMPLE_RATE);
+    let timer = HighResTimer::new();
+    let mut starved = [0; 2];
+    for event_driven in [false, true] {
+        let mut render = Render::open_low_latency_shared(&device, format)?;
+        let events = [HANDLE(render.event.as_ref().unwrap().as_handle().0)];
+        let frames = render.target_frames;
+        let mut queue = DriftBuffer::new(queue_capacity(SAMPLE_RATE));
+        queue.set_playback_target(SAMPLE_RATE, Some(PlaybackTarget { frames, event_driven }));
+        let (started, mut pushed, mut playing) = (Instant::now(), 0, false);
+        let (mut queued, mut loops) = (0, 0);
+        while started.elapsed() < Duration::from_secs(10) {
+            // Feed by elapsed time, like the virtual mixer does.
+            let due = (started.elapsed().as_nanos() * SAMPLE_RATE as u128 / 1_000_000_000) as usize;
+            queue.queue_silence(due - pushed);
+            pushed = due;
+            render.write_virtual(&mut queue)?;
+            starved[event_driven as usize] += u32::from(playing && queue.priming);
+            playing = !queue.priming;
+            queued += queue.len();
+            loops += 1;
+            let delay = Duration::from_millis(1);
+            timer.sleep_or_events(delay, if event_driven { &events } else { &[] });
+        }
+        println!(
+            "event={event_driven}: device {frames}f, queue target {}f, average {}f, {} loops, starved {}",
+            queue.prime_frames,
+            queued / loops,
+            loops,
+            starved[event_driven as usize]
+        );
+    }
+    assert!(starved[1] <= starved[0], "{starved:?}");
+    Ok(())
 }
 
 #[test]
