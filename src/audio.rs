@@ -30,7 +30,7 @@ use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleO
 
 mod endpoints;
 
-use endpoints::{Endpoints, MonitorOutput, is_wave_headphones, resolved_output};
+use endpoints::{Endpoints, MonitorOutput, is_wave_headphones, resolved_output, stream_suppressed};
 #[cfg(test)]
 use endpoints::{MonitorTarget, default_monitor_device, plan_universal_sources};
 
@@ -526,6 +526,7 @@ fn run_audio_session(
     let mut software_mic_mute = true;
     let mut stream_selected: Option<String> = None;
     let mut stream_dirty = false;
+    let mut stream_off = false;
     let mut software_stream: Option<SoftwareStream> = None;
     let mut strip_effects: [Option<StripEffects>; driver_mix::CHANNELS.len()] =
         std::array::from_fn(|_| None);
@@ -803,14 +804,31 @@ fn run_audio_session(
             bridge = MonitorBridge::default();
             monitor = None;
         }
+        let (current_target, render_id) = output.current(&devices.outputs);
+        let on_wave_headphones = is_wave_headphones(render_id, devices.headphones_id.as_deref());
+        // Without the driver's own mix, Wave headphones are played to like any other device.
+        let wave_headphones = on_wave_headphones && !software_mix;
+        let direct_hp_now = direct_headphones_active && wave_headphones;
+        if state_changed {
+            let playing_id = render_id.filter(|_| !wave_headphones || direct_hp_now);
+            let off = stream_suppressed(
+                &devices.outputs,
+                monitor_requested,
+                playing_id,
+                stream_selected.as_deref(),
+            );
+            stream_dirty |= off != stream_off;
+            stream_off = off;
+        }
         if std::mem::take(&mut stream_dirty) {
             let software = software_mix
                 || devices.external_mic
                 || devices.mix_inputs[Bus::Stream as usize].is_none();
+            let playback = stream_selected.clone().filter(|_| !stream_off);
             let (hardware, wanted) = if software {
-                (None, stream_selected.clone())
+                (None, stream_selected.is_some().then_some(playback))
             } else {
-                (stream_selected.clone(), None)
+                (playback, None)
             };
             stream_route.pending = Some(hardware);
             if software_stream.as_ref().map(|stream| &stream.device) != wanted.as_ref() {
@@ -900,11 +918,6 @@ fn run_audio_session(
                 custom_playback.clear();
             }
         }
-        let (current_target, render_id) = output.current(&devices.outputs);
-        let on_wave_headphones = is_wave_headphones(render_id, devices.headphones_id.as_deref());
-        // Without the driver's own mix, Wave headphones are played to like any other device.
-        let wave_headphones = on_wave_headphones && !software_mix;
-        let direct_hp_now = direct_headphones_active && wave_headphones;
         let has_virtual_inputs = virtual_mix.as_ref().is_some_and(|mixer| !mixer.inputs.is_empty());
         let use_bridge = ultra_low_latency
             && monitor_requested
@@ -1318,12 +1331,12 @@ impl MonitorStatus {
 
 /// The Stream mix played straight to a device, for setups where the Elgato driver doesn't mix.
 struct SoftwareStream {
-    device: String,
+    device: Option<String>,
     pcm: Arc<openwave::vdev::Pcm>,
 }
 
 impl SoftwareStream {
-    fn new(device: String) -> Self {
+    fn new(device: Option<String>) -> Self {
         Self { device, pcm: Arc::default() }
     }
 
@@ -1339,7 +1352,7 @@ impl SoftwareStream {
             },
             bus: Some(Bus::Stream),
             master: None,
-            playback: Some(self.device.clone()),
+            playback: self.device.clone(),
         });
     }
 }
