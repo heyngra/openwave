@@ -118,6 +118,8 @@ pub struct Settings {
     pub selected_device_id: Option<String>,
     #[serde(default)]
     pub stream_deck_enabled: bool,
+    #[serde(default, skip_serializing_if = "crate::hotkeys::Config::is_empty")]
+    pub hotkeys: crate::hotkeys::Config,
     #[serde(default)]
     pub ui_light: bool,
     #[serde(default)]
@@ -223,6 +225,7 @@ impl Default for Settings {
             vst_auto_scale: true,
             selected_device_id: None,
             stream_deck_enabled: false,
+            hotkeys: Default::default(),
             ui_light: false,
             ui_language: String::new(),
             update_channel: String::new(),

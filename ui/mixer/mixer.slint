@@ -1,6 +1,7 @@
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
-import { Ui, Page, MixerState, MicState, SettingsState, ChannelRow, MeterRow, VirtualDeviceRow } from "../state.slint";
+import { Ui, Page, MixerState, MicState, SettingsState, ChannelRow, MeterRow, VirtualDeviceRow, ShortcutState } from "../state.slint";
+import { ShortcutEditor } from "../components/shortcuts.slint";
 import { Icon, AppIcon, SectionLabel, Toggle, Slider, Dropdown, IconButton, Button, ButtonKind, Divider, ListRow } from "../components/basics.slint";
 import { Fader, HMeter } from "../components/audio.slint";
 
@@ -423,6 +424,15 @@ export component ChannelSheet inherits Rectangle {
                 Toggle {
                     on: root.ch.show-in-windows;
                     toggled(v) => { MixerState.channel-show-windows-toggled(root.ch.index, v); }
+                }
+            }
+            Divider { }
+            VerticalLayout {
+                for group in ShortcutState.groups: VerticalLayout {
+                    if group.target == root.channel-id: ShortcutEditor {
+                        group: group;
+                        title: @tr("OpenWave" => "Shortcuts");
+                    }
                 }
             }
             Divider { }

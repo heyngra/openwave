@@ -686,3 +686,35 @@ msgstr "全部导出"
 msgctxt "OpenWave"
 msgid "No presets saved yet."
 msgstr "尚未保存任何预设。"
+
+msgctxt "OpenWave"
+msgid "Shortcuts"
+msgstr "快捷键"
+
+msgctxt "OpenWave"
+msgid "Down"
+msgstr "减小"
+
+msgctxt "OpenWave"
+msgid "Up"
+msgstr "增大"
+
+msgctxt "OpenWave"
+msgid "Monitor"
+msgstr "监听"
+
+msgctxt "OpenWave"
+msgid "Stream"
+msgstr "直播"
+
+msgctxt "OpenWave"
+msgid "Both"
+msgstr "两者"
+
+msgctxt "OpenWave"
+msgid "Mixes"
+msgstr "混音"
+
+msgctxt "OpenWave"
+msgid "Press a key"
+msgstr "请按键"

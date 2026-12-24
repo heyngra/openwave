@@ -1,7 +1,8 @@
 import { LineEdit } from "std-widgets.slint";
 import { Theme, ThemeMode } from "../theme.slint";
 import { Icons } from "../icons.slint";
-import { Ui, Page, WindowActions, MixerState, SettingsState, UpdateCardData } from "../state.slint";
+import { Ui, Page, WindowActions, MixerState, SettingsState, UpdateCardData, ShortcutState } from "../state.slint";
+import { ShortcutEditor } from "../components/shortcuts.slint";
 import { Icon, Panel, Toggle, Seg, Dropdown, Button, ButtonKind, Divider, ListRow } from "../components/basics.slint";
 
 component NavItem inherits Rectangle {
@@ -190,6 +191,7 @@ export component SettingsPage inherits Rectangle {
             NavItem { icon: Icons.sliders-horizontal; label: @tr("OpenWave" => "General"); on: Ui.settings-page == 0; clicked => { Ui.settings-page = 0; } }
             NavItem { icon: Icons.palette; label: @tr("OpenWave" => "Appearance"); on: Ui.settings-page == 1; clicked => { Ui.settings-page = 1; } }
             NavItem { icon: Icons.audio-lines; label: @tr("OpenWave" => "Audio"); on: Ui.settings-page == 2; clicked => { Ui.settings-page = 2; } }
+            NavItem { icon: Icons.keyboard; label: @tr("OpenWave" => "Shortcuts"); on: Ui.settings-page == 9; clicked => { Ui.settings-page = 9; } }
             NavItem { icon: Icons.puzzle; label: @tr("OpenWave" => "Plugins"); on: Ui.settings-page == 8; clicked => { Ui.settings-page = 8; } }
             NavItem { icon: Icons.cpu; label: @tr("OpenWave" => "Hardware & Firmware"); on: Ui.settings-page == 3; clicked => { Ui.settings-page = 3; } }
             NavItem { icon: Icons.layers; label: @tr("OpenWave" => "Virtual Devices"); on: Ui.settings-page == 7; clicked => { Ui.settings-page = 7; } }
@@ -230,6 +232,20 @@ export component SettingsPage inherits Rectangle {
                                     on: SettingsState.keep-mix-on-quit;
                                     toggled(v) => { SettingsState.toggle-keep-mix-on-quit(v); }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                if Ui.settings-page == 9: VerticalLayout {
+                    spacing: 10px;
+                    Text { text: @tr("OpenWave" => "Shortcuts"); color: Theme.text; font-size: Theme.font-title; font-weight: 600; }
+                    for group in ShortcutState.groups: Panel {
+                        VerticalLayout {
+                            padding: 14px;
+                            ShortcutEditor {
+                                group: group;
+                                title: group.target == "@master" ? @tr("OpenWave" => "Mixes") : group.name;
                             }
                         }
                     }

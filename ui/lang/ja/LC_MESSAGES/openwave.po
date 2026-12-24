@@ -686,3 +686,35 @@ msgstr "すべてエクスポート"
 msgctxt "OpenWave"
 msgid "No presets saved yet."
 msgstr "保存されたプリセットはまだありません。"
+
+msgctxt "OpenWave"
+msgid "Shortcuts"
+msgstr "ショートカット"
+
+msgctxt "OpenWave"
+msgid "Down"
+msgstr "下げる"
+
+msgctxt "OpenWave"
+msgid "Up"
+msgstr "上げる"
+
+msgctxt "OpenWave"
+msgid "Monitor"
+msgstr "モニター"
+
+msgctxt "OpenWave"
+msgid "Stream"
+msgstr "配信"
+
+msgctxt "OpenWave"
+msgid "Both"
+msgstr "両方"
+
+msgctxt "OpenWave"
+msgid "Mixes"
+msgstr "ミックス"
+
+msgctxt "OpenWave"
+msgid "Press a key"
+msgstr "キーを押す"

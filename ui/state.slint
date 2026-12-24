@@ -103,6 +103,19 @@ export struct AppSessionRow {
     hint: string,
 }
 
+export struct ShortcutRow { bus: int, down: string, up: string, mute: string }
+export struct ShortcutGroup { target: string, name: string, linked: bool, locked: bool, rows: [ShortcutRow] }
+
+export global ShortcutState {
+    in property <[ShortcutGroup]> groups;
+    in property <string> recording-target;
+    in property <bool> recording-stream;
+    in property <int> recording-action: -1;
+    callback record(string, bool, int);
+    callback clear(string, bool, int);
+    callback link-toggled(string);
+}
+
 export global Ui {
     in-out property <Page> page: Page.mixer;
     in-out property <bool> sheet-open: false;

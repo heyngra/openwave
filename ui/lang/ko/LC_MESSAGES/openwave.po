@@ -686,3 +686,35 @@ msgstr "모두 내보내기"
 msgctxt "OpenWave"
 msgid "No presets saved yet."
 msgstr "저장된 프리셋이 없습니다."
+
+msgctxt "OpenWave"
+msgid "Shortcuts"
+msgstr "단축키"
+
+msgctxt "OpenWave"
+msgid "Down"
+msgstr "낮추기"
+
+msgctxt "OpenWave"
+msgid "Up"
+msgstr "높이기"
+
+msgctxt "OpenWave"
+msgid "Monitor"
+msgstr "모니터"
+
+msgctxt "OpenWave"
+msgid "Stream"
+msgstr "방송"
+
+msgctxt "OpenWave"
+msgid "Both"
+msgstr "둘 다"
+
+msgctxt "OpenWave"
+msgid "Mixes"
+msgstr "믹스"
+
+msgctxt "OpenWave"
+msgid "Press a key"
+msgstr "키를 누르세요"
