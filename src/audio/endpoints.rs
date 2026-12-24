@@ -394,10 +394,20 @@ pub(super) fn default_monitor_device(enumerator: &DeviceEnumerator) -> Option<De
     }
 }
 
-pub(super) fn resolved_output(outputs: &[(AudioEndpoint, Device)], id: &str) -> Option<usize> {
+pub(super) fn resolved_output<D>(outputs: &[(AudioEndpoint, D)], id: &str) -> Option<usize> {
     let mut matching = outputs.iter().enumerate().filter(|(_, (output, _))| output.matches(id));
     let (index, _) = matching.next()?;
     matching.next().is_none().then_some(index)
+}
+
+pub(super) fn stream_suppressed<D>(
+    outputs: &[(AudioEndpoint, D)],
+    listening: bool,
+    playing_id: Option<&str>,
+    stream: Option<&str>,
+) -> bool {
+    let stream = stream.and_then(|id| resolved_output(outputs, id));
+    !listening || stream.is_some_and(|index| playing_id == Some(outputs[index].0.id.as_str()))
 }
 
 pub(super) fn is_wave_headphones(render_id: Option<&str>, headphones_id: Option<&str>) -> bool {

@@ -2620,6 +2620,7 @@ fn sync_ui(
         .or(problem)
         .or_else(|| levels.and_then(|l| l.sound_check_error.clone()))
         .or_else(|| levels.and_then(|l| l.endpoint_error.as_ref()).map(|(_, err)| err.clone()))
+        .or_else(|| (!m.config.listen).then(|| NOT_LISTENING.to_owned()))
         .or_else(|| m.config.import_effect_issues.first().cloned());
     if banner_err != models.last_banner_err {
         models.last_banner_err = banner_err.clone();
@@ -2642,6 +2643,8 @@ fn sync_ui(
         ui.set_toast_visible(false);
     }
 }
+
+const NOT_LISTENING: &str = "Audio might not be playing: no output is selected. Turn on the headphone button on Monitor Mix or Stream Mix.";
 
 /// Explains why something the user turned on is not playing or being captured.
 fn playback_problem(

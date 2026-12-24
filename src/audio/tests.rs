@@ -141,7 +141,7 @@ fn delayed_ui_receives_newest_state_and_all_meter_peaks() {
 #[test]
 fn software_stream_plays_the_stream_mix_without_virtual_devices() {
     let graph = crate::vdev_mixer::Graph::default();
-    let stream = SoftwareStream::new("speakers".into());
+    let stream = SoftwareStream::new(Some("speakers".into()));
     let mut mixer = None;
     configure_virtual_mix(&mut mixer, &graph, Some(&stream), &[], &mut [], SAMPLE_RATE);
     let output = &mixer.as_ref().unwrap().outputs[0];
@@ -149,6 +149,10 @@ fn software_stream_plays_the_stream_mix_without_virtual_devices() {
         (output.id.as_str(), output.playback.as_deref()),
         (SOFTWARE_STREAM, Some("speakers"))
     );
+    let muted = SoftwareStream::new(None);
+    configure_virtual_mix(&mut mixer, &graph, Some(&muted), &[], &mut [], SAMPLE_RATE);
+    let output = &mixer.as_ref().unwrap().outputs[0];
+    assert_eq!((output.id.as_str(), output.playback.as_deref()), (SOFTWARE_STREAM, None));
     configure_virtual_mix(&mut mixer, &graph, None, &[], &mut [], SAMPLE_RATE);
     assert!(!mixer.unwrap().has_outputs());
 }
@@ -169,6 +173,8 @@ fn live_software_stream_opens_without_the_driver_mix() {
     controls.send(Control::StreamMaster(Level::new(0.0))).unwrap();
     controls.send(Control::StripEffects(0, Some(Default::default()))).unwrap();
     controls.send(Control::SoftwareMix { enabled: true, mic_mute: true }).unwrap();
+    controls.send(Control::Output("missing".into())).unwrap();
+    controls.send(Control::Monitor(true)).unwrap();
     controls.send(Control::StreamPlayback(Some(first.outputs[0].id.clone()))).unwrap();
     let wait = |expected: fn(&MonitorStatus) -> bool| {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -298,6 +304,8 @@ fn live_universal_mode_mixes_mutes_and_processes_extra_microphones() {
         stream(channel, Level { gain: 1.0, muted: true });
     }
     controls.send(Control::SoftwareMix { enabled: true, mic_mute: true }).unwrap();
+    controls.send(Control::Output("missing".into())).unwrap();
+    controls.send(Control::Monitor(true)).unwrap();
     controls.send(Control::StreamPlayback(Some(output.get_id().unwrap()))).unwrap();
     let muted = listen(None).0;
     stream(slot, Level::new(1.0));
@@ -684,6 +692,38 @@ fn monitor_target_preserves_explicit_outputs_and_resolves_fallback() {
     }
     assert_eq!(MonitorTarget::resolve(None, false, false), Selected(None));
     assert_eq!(MonitorTarget::resolve(None, false, true), Default);
+}
+
+#[test]
+fn stream_plays_only_while_listening_and_never_twice_on_one_device() {
+    let outputs = [("wave", "Headphones"), ("tv", "TV"), ("a", "Twin"), ("b", "Twin")]
+        .map(|(id, label)| (AudioEndpoint { id: id.into(), label: label.into() }, ()));
+    let off = |listening, playing, stream| stream_suppressed(&outputs, listening, playing, stream);
+    assert!(off(true, Some("wave"), Some("wave")));
+    assert!(off(true, Some("wave"), Some("legacy-name:Headphones")));
+    assert!(off(false, Some("wave"), Some("wave")));
+    assert!(off(false, Some("tv"), Some("wave")));
+    assert!(!off(true, Some("tv"), Some("wave")));
+    assert!(off(true, Some("tv"), Some("tv")));
+    assert!(!off(true, None, Some("wave")));
+    assert!(!off(true, Some("wave"), None));
+    assert!(!off(true, None, Some("gone")));
+    assert!(!off(true, Some("gone"), Some("gone")));
+    assert!(!off(true, Some("a"), Some("legacy-name:Twin")));
+}
+
+#[test]
+fn suppressed_stream_turns_off_without_retrying_and_resumes() {
+    let mut route = ForwardRoute { pending: Some(Some("wave".into())), ..Default::default() };
+    assert_eq!(route.take_change(false, false), Some(Some("wave")));
+    route.pending = Some(route.selected.clone());
+    route.pending = Some(None);
+    assert_eq!(route.take_change(false, false), Some(None));
+    assert_eq!(route.selected, None);
+    route.pending = Some(None);
+    assert_eq!(route.take_change(false, true), None);
+    route.pending = Some(Some("wave".into()));
+    assert_eq!(route.take_change(false, false), Some(Some("wave")));
 }
 
 #[test]
