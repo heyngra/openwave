@@ -686,3 +686,35 @@ msgstr "Exportovat vše"
 msgctxt "OpenWave"
 msgid "No presets saved yet."
 msgstr "Zatím nejsou uloženy žádné předvolby."
+
+msgctxt "OpenWave"
+msgid "Shortcuts"
+msgstr "Zkratky"
+
+msgctxt "OpenWave"
+msgid "Down"
+msgstr "Tišeji"
+
+msgctxt "OpenWave"
+msgid "Up"
+msgstr "Hlasitěji"
+
+msgctxt "OpenWave"
+msgid "Monitor"
+msgstr "Poslech"
+
+msgctxt "OpenWave"
+msgid "Stream"
+msgstr "Stream"
+
+msgctxt "OpenWave"
+msgid "Both"
+msgstr "Oba"
+
+msgctxt "OpenWave"
+msgid "Mixes"
+msgstr "Mixy"
+
+msgctxt "OpenWave"
+msgid "Press a key"
+msgstr "Stiskněte klávesu"

@@ -686,3 +686,35 @@ msgstr "Tümünü dışa aktar"
 msgctxt "OpenWave"
 msgid "No presets saved yet."
 msgstr "Henüz kayıtlı ön ayar yok."
+
+msgctxt "OpenWave"
+msgid "Shortcuts"
+msgstr "Kısayollar"
+
+msgctxt "OpenWave"
+msgid "Down"
+msgstr "Kıs"
+
+msgctxt "OpenWave"
+msgid "Up"
+msgstr "Aç"
+
+msgctxt "OpenWave"
+msgid "Monitor"
+msgstr "Monitör"
+
+msgctxt "OpenWave"
+msgid "Stream"
+msgstr "Yayın"
+
+msgctxt "OpenWave"
+msgid "Both"
+msgstr "İkisi"
+
+msgctxt "OpenWave"
+msgid "Mixes"
+msgstr "Miksler"
+
+msgctxt "OpenWave"
+msgid "Press a key"
+msgstr "Bir tuşa basın"

@@ -686,3 +686,35 @@ msgstr "Vie kaikki"
 msgctxt "OpenWave"
 msgid "No presets saved yet."
 msgstr "Esiasetuksia ei ole vielä tallennettu."
+
+msgctxt "OpenWave"
+msgid "Shortcuts"
+msgstr "Pikanäppäimet"
+
+msgctxt "OpenWave"
+msgid "Down"
+msgstr "Hiljemmin"
+
+msgctxt "OpenWave"
+msgid "Up"
+msgstr "Kovemmin"
+
+msgctxt "OpenWave"
+msgid "Monitor"
+msgstr "Monitori"
+
+msgctxt "OpenWave"
+msgid "Stream"
+msgstr "Striimi"
+
+msgctxt "OpenWave"
+msgid "Both"
+msgstr "Molemmat"
+
+msgctxt "OpenWave"
+msgid "Mixes"
+msgstr "Miksaukset"
+
+msgctxt "OpenWave"
+msgid "Press a key"
+msgstr "Paina näppäintä"

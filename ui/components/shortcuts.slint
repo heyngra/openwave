@@ -1,0 +1,97 @@
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { ShortcutState, ShortcutGroup } from "../state.slint";
+import { Icon, IconButton, SectionLabel } from "basics.slint";
+
+component KeyBox inherits Rectangle {
+    in property <string> target;
+    in property <bool> stream;
+    in property <int> action;
+    in property <string> value;
+    private property <bool> recording: ShortcutState.recording-action == root.action
+        && ShortcutState.recording-stream == root.stream
+        && ShortcutState.recording-target == root.target;
+    height: 28px;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    border-radius: Theme.r-control;
+    background: Theme.recessed;
+    border-width: 1px;
+    border-color: root.recording ? Theme.monitor : ta.has-hover ? Theme.line-strong : transparent;
+    accessible-role: button;
+    accessible-label: root.value;
+    accessible-action-default => { ShortcutState.record(root.target, root.stream, root.action); }
+    Text {
+        x: 4px;
+        width: parent.width - (root.value != "" ? 22px : 8px);
+        height: parent.height;
+        text: root.recording ? @tr("OpenWave" => "Press a key") : root.value != "" ? root.value : "—";
+        color: root.recording ? Theme.monitor : root.value != "" ? Theme.text : Theme.dim;
+        font-size: Theme.font-small;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { ShortcutState.record(root.target, root.stream, root.action); }
+    }
+    if root.value != "" && !root.recording: IconButton {
+        x: parent.width - self.width - 2px;
+        y: (parent.height - self.height) / 2;
+        icon: Icons.x;
+        size: 18px;
+        icon-size: 11px;
+        clicked => { ShortcutState.clear(root.target, root.stream, root.action); }
+    }
+}
+
+export component ShortcutEditor inherits VerticalLayout {
+    in property <ShortcutGroup> group;
+    in property <string> title;
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 8px;
+        SectionLabel { horizontal-stretch: 1; text: root.title; }
+        Rectangle {
+            width: 26px;
+            height: 22px;
+            opacity: root.group.locked ? 0.45 : 1;
+            IconButton {
+                icon: root.group.linked ? Icons.link : Icons.unlink;
+                size: 22px;
+                on: root.group.linked;
+                clicked => {
+                    if !root.group.locked { ShortcutState.link-toggled(root.group.target); }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 5px;
+        Rectangle { width: 52px; }
+        for label in [@tr("OpenWave" => "Down"), @tr("OpenWave" => "Up"), @tr("OpenWave" => "Mute")]: Text {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            text: label;
+            color: Theme.dim;
+            font-size: Theme.font-small;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    for row in root.group.rows: HorizontalLayout {
+        spacing: 5px;
+        Text {
+            width: 52px;
+            text: row.bus == 0 ? @tr("OpenWave" => "Monitor") : row.bus == 1 ? @tr("OpenWave" => "Stream") : @tr("OpenWave" => "Both");
+            color: Theme.text;
+            font-size: Theme.font-small;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        KeyBox { target: root.group.target; stream: row.bus == 1; action: 0; value: row.down; }
+        KeyBox { target: root.group.target; stream: row.bus == 1; action: 1; value: row.up; }
+        KeyBox { target: root.group.target; stream: row.bus == 1; action: 2; value: row.mute; }
+    }
+}

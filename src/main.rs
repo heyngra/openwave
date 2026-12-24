@@ -12,6 +12,7 @@ mod driver_mix;
 mod effect_rack;
 #[path = "vdev/elgato_installer.rs"]
 mod elgato_installer;
+mod hotkeys;
 mod latest;
 mod legacy_effects;
 mod level;

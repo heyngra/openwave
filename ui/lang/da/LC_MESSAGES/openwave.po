@@ -686,3 +686,35 @@ msgstr "Eksportér alle"
 msgctxt "OpenWave"
 msgid "No presets saved yet."
 msgstr "Ingen forudindstillinger gemt endnu."
+
+msgctxt "OpenWave"
+msgid "Shortcuts"
+msgstr "Genveje"
+
+msgctxt "OpenWave"
+msgid "Down"
+msgstr "Ned"
+
+msgctxt "OpenWave"
+msgid "Up"
+msgstr "Op"
+
+msgctxt "OpenWave"
+msgid "Monitor"
+msgstr "Monitor"
+
+msgctxt "OpenWave"
+msgid "Stream"
+msgstr "Stream"
+
+msgctxt "OpenWave"
+msgid "Both"
+msgstr "Begge"
+
+msgctxt "OpenWave"
+msgid "Mixes"
+msgstr "Mix"
+
+msgctxt "OpenWave"
+msgid "Press a key"
+msgstr "Tryk på en tast"

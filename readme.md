@@ -25,6 +25,7 @@ OpenWave is not related to Elgato.
 - **Elgato Hardware controls** - Gain, mute, Clipguard, headphone volume and PC/Mic mix, dial mode, LED direction, Gain Lock, 48/96 kHz sample rate switching, firmware updates, and experimental Wave FX controls.
 - **Multi-mix routing** - Independent Monitor, Stream, MicrophoneFX, and custom virtual output mixes with per-channel faders, mutes, fader linking, stereo meters, and strip or matrix views.
 - **Dynamic virtual audio devices** - Create, rename, and remove virtual playback channels and recording mixes, with an optional Windows service for UAC-free setup alongside Elgato's driver.
+- **Global shortcuts** - Bind volume up, volume down, and mute to any key, mouse button, wheel direction, or combo for each channel and mix. Monitor and Stream can have separate or shared keys, and the shortcuts work while a game is focused.
 - **Built-in DSP & Voice Focus** - Per-channel Noise Gate, parametric EQ with up to 31 bands, saveable effect presets, Soft-Knee Compressor, 80/120 Hz low cut, and local DeepFilterNet3 speech enhancement.
 - **Isolated VST2 & VST3 racks** - Up to 10 effects per channel running in an out-of-process worker with per-mix routing, `.vstpreset` support, and Wave Link rack preset compatibility.
 

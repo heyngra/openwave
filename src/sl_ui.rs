@@ -26,6 +26,7 @@ slint::include_modules!();
 
 pub(crate) mod effects;
 mod library;
+mod shortcuts;
 
 #[path = "vdev/ui.rs"]
 mod virtual_ui;
@@ -759,6 +760,7 @@ pub fn run(
     if interactive {
         window.global::<SettingsState>().set_virtual_service_installed(service);
         virtual_ui::wire(&window, &mixer, first_run);
+        shortcuts::wire(&window, &mixer);
     }
 
     if !start_hidden || !interactive {
@@ -2531,6 +2533,9 @@ fn sync_ui(
         Page::Apps => sync_apps(window, m, models, routing_apps, icon_cache),
         Page::Settings => sync_settings(&ss, m, models, dev_name),
         _ => {}
+    }
+    if matches!(page, Page::Mixer | Page::Settings) {
+        shortcuts::publish(window, m);
     }
     icon_cache.load_queued(routing_apps);
     models.last_page = Some(page);

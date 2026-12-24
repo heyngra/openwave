@@ -686,3 +686,35 @@ msgstr "Eksportuj wszystko"
 msgctxt "OpenWave"
 msgid "No presets saved yet."
 msgstr "Brak zapisanych ustawień."
+
+msgctxt "OpenWave"
+msgid "Shortcuts"
+msgstr "Skróty"
+
+msgctxt "OpenWave"
+msgid "Down"
+msgstr "Ciszej"
+
+msgctxt "OpenWave"
+msgid "Up"
+msgstr "Głośniej"
+
+msgctxt "OpenWave"
+msgid "Monitor"
+msgstr "Odsłuch"
+
+msgctxt "OpenWave"
+msgid "Stream"
+msgstr "Stream"
+
+msgctxt "OpenWave"
+msgid "Both"
+msgstr "Oba"
+
+msgctxt "OpenWave"
+msgid "Mixes"
+msgstr "Miksy"
+
+msgctxt "OpenWave"
+msgid "Press a key"
+msgstr "Naciśnij klawisz"
