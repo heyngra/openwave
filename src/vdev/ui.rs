@@ -456,7 +456,9 @@ fn route_rows(
         if i == 0 || sources.iter().any(|source| source.name == *name) {
             let level = match bus {
                 Bus::Monitor => strip.monitor.effective(),
-                Bus::MicrophoneFx if i != 0 => 0.0,
+                Bus::MicrophoneFx if i == 0 => 1.0,
+                Bus::MicrophoneFx if *name == "SFX" => mixer.sfx_send.sanitize().effective(),
+                Bus::MicrophoneFx => 0.0,
                 _ => strip.stream.effective(),
             };
             push(name, strip.alias.as_deref().unwrap_or(name), level);
@@ -494,5 +496,15 @@ mod tests {
         assert_eq!(monitor[1].gain, 68);
         assert_eq!(route_rows(&mixer, 2, &[])[1].gain, 0);
         assert_eq!(route_rows(&mixer, 0, &[])[1].gain, 25);
+
+        // MicrophoneFX keeps Mic In at unity even when Mic In is muted on Stream, and follows sfx_send.
+        mixer.strips[0].stream = Level { gain: 0.2, muted: true };
+        mixer.sfx_send = Level::new(0.35);
+        let sfx_source = crate::audio::Reading::new("SFX", "SFX", None);
+        let mic_fx = route_rows(&mixer, 2, &[sfx_source]);
+        assert_eq!(mic_fx[0].id, "Mic In");
+        assert_eq!(mic_fx[0].gain, 100);
+        assert_eq!(mic_fx[1].id, "SFX");
+        assert_eq!(mic_fx[1].gain, 35);
     }
 }
