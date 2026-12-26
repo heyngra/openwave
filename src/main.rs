@@ -1279,6 +1279,7 @@ impl Mixer {
         let _ = self
             .controls
             .send(audio::Control::StreamMaster(self.config.masters[Bus::Stream as usize]));
+        let _ = self.controls.send(audio::Control::SfxSend(self.config.sfx_send));
         let _ =
             self.controls.send(audio::Control::LowCut(self.config.low_cut, self.config.low_cut_80));
         for (index, (name, strip)) in

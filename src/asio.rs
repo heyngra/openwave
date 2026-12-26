@@ -6,9 +6,9 @@ use crate::speech::{AtomicStrength, SpeechEnhancer};
 use openwave::builtin_dsp::{BuiltinEffectChain, BuiltinEffectConfig, BuiltinEffectMeters};
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,113 @@ static BUILTIN_DIRTY: [AtomicBool; CHANNELS.len()] =
     [const { AtomicBool::new(false) }; CHANNELS.len()];
 static BUILTIN_METERS: [AtomicBuiltinMeters; CHANNELS.len()] =
     [const { AtomicBuiltinMeters::new() }; CHANNELS.len()];
+static TAP_WANTED: AtomicBool = AtomicBool::new(false);
+static TAPS: OnceLock<[ChannelTap; CHANNELS.len()]> = OnceLock::new();
+
+pub(crate) const TAP_FRAMES: usize = 4096;
+const TAP_MASK: usize = TAP_FRAMES - 1;
+
+struct ChannelTap {
+    buses: [Box<[AtomicU64]>; Bus::ALL.len()],
+    write: AtomicU32,
+    read: AtomicU32,
+    active: AtomicBool,
+}
+
+impl ChannelTap {
+    fn new() -> Self {
+        Self {
+            buses: std::array::from_fn(|_| {
+                (0..TAP_FRAMES).map(|_| AtomicU64::new(0)).collect::<Vec<_>>().into_boxed_slice()
+            }),
+            write: AtomicU32::new(0),
+            read: AtomicU32::new(0),
+            active: AtomicBool::new(false),
+        }
+    }
+
+    fn push(&self, mixes: [[&[f32]; 2]; Bus::ALL.len()]) {
+        let frames = mixes[0][0].len();
+        let mut w = self.write.load(Ordering::Relaxed);
+        for i in 0..frames {
+            let slot = (w as usize) & TAP_MASK;
+            for (bus, [left, right]) in self.buses.iter().zip(mixes) {
+                bus[slot].store(pack_stereo(left[i], right[i]), Ordering::Relaxed);
+            }
+            w = w.wrapping_add(1);
+        }
+        self.write.store(w, Ordering::Release);
+        self.active.store(true, Ordering::Release);
+    }
+
+    fn clear_active(&self) {
+        if self.active.load(Ordering::Relaxed) {
+            self.active.store(false, Ordering::Release);
+        }
+    }
+
+    fn drain(&self, out: &mut [Vec<[f32; 2]>; Bus::ALL.len()]) -> usize {
+        let w = self.write.load(Ordering::Acquire);
+        let mut r = self.read.load(Ordering::Relaxed);
+        let mut avail = w.wrapping_sub(r) as usize;
+        if avail > TAP_FRAMES {
+            r = w.wrapping_sub((TAP_FRAMES / 2) as u32);
+            avail = TAP_FRAMES / 2;
+        }
+        let limit = out.iter().map(Vec::len).min().unwrap_or(0);
+        let count = avail.min(limit);
+        for i in 0..count {
+            let slot = (r.wrapping_add(i as u32) as usize) & TAP_MASK;
+            for (dest, bus) in out.iter_mut().zip(&self.buses) {
+                dest[i] = unpack_stereo(bus[slot].load(Ordering::Relaxed));
+            }
+        }
+        self.read.store(r.wrapping_add(count as u32), Ordering::Release);
+        count
+    }
+}
+
+fn pack_stereo(l: f32, r: f32) -> u64 {
+    let l = if l.is_finite() { l.clamp(-1.0, 1.0) } else { 0.0 };
+    let r = if r.is_finite() { r.clamp(-1.0, 1.0) } else { 0.0 };
+    u64::from(l.to_bits()) | (u64::from(r.to_bits()) << 32)
+}
+
+fn unpack_stereo(packed: u64) -> [f32; 2] {
+    [f32::from_bits(packed as u32), f32::from_bits((packed >> 32) as u32)]
+}
+
+pub(crate) fn set_tap_wanted(wanted: bool) {
+    if wanted {
+        TAPS.get_or_init(|| std::array::from_fn(|_| ChannelTap::new()));
+    }
+    TAP_WANTED.store(wanted, Ordering::Release);
+}
+
+fn clear_all_taps() {
+    if let Some(taps) = TAPS.get() {
+        for tap in taps {
+            tap.clear_active();
+        }
+    }
+}
+
+/// Drains processed per-bus audio from the ASIO callback for `channel` when ASIO is actively
+/// processing it at `rate`. Returns `None` when the channel is not being processed by ASIO.
+pub(crate) fn read_channel_tap(
+    channel: usize,
+    rate: usize,
+    out: &mut [Vec<[f32; 2]>; Bus::ALL.len()],
+) -> Option<usize> {
+    if CALLBACK_RATE.load(Ordering::Acquire) as usize != rate {
+        return None;
+    }
+    let tap = TAPS.get()?.get(channel)?;
+    if !tap.active.load(Ordering::Acquire) {
+        return None;
+    }
+    Some(tap.drain(out))
+}
 
 struct AtomicBuiltinMeters {
     gate_open: AtomicBool,
@@ -465,6 +572,9 @@ extern "C" fn buffer_switch(index: i32, _direct: i32) {
                     let builtin_active = channel.builtin.is_active();
                     let voice_processing = index == 0 && (*low_cut || speech.is_some());
                     if !channel.rack.is_active() && !builtin_active && !voice_processing {
+                        if let Some(taps) = TAPS.get() {
+                            taps[index].clear_active();
+                        }
                         continue;
                     }
                     let input = channel.input.map(|plane| unsafe {
@@ -510,6 +620,13 @@ extern "C" fn buffer_switch(index: i32, _direct: i32) {
                         BUILTIN_METERS[index].store(channel.builtin.meters());
                     }
                     let mixes = channel.rack.process(stereo, enhanced);
+                    if TAP_WANTED.load(Ordering::Acquire)
+                        && let Some(taps) = TAPS.get()
+                    {
+                        taps[index].push(mixes);
+                    } else if let Some(taps) = TAPS.get() {
+                        taps[index].clear_active();
+                    }
                     for (bus, channels) in gains.iter().enumerate() {
                         let gain = channels[index] / SUMMED_SCALE as f32;
                         if gain == 0.0 {
@@ -931,6 +1048,7 @@ fn run(updates: Option<Arc<MixerUpdates>>, process: impl FnOnce(u32, u32)) -> Re
         ACTIVE_BUFFER_FRAMES.store(0, Ordering::Release);
         set_output_planes(&[]);
         CALLBACK_RATE.store(0, Ordering::Release);
+        clear_all_taps();
         CALLBACK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         outcome
     };
@@ -1180,5 +1298,41 @@ mod tests {
         assert_eq!(select_asio_buffer_size(64, 1024, 512, 64, true), 64);
 
         assert_eq!(select_asio_buffer_size(480, 480, 480, 0, true), 480);
+    }
+
+    #[test]
+    fn channel_tap_preserves_distinct_buses_and_handles_overflow() {
+        let tap = ChannelTap::new();
+        assert!(!tap.active.load(Ordering::Acquire));
+
+        let stream_l = [0.25_f32; 64];
+        let stream_r = [-0.25_f32; 64];
+        let mon_l = [0.5_f32; 64];
+        let mon_r = [-0.5_f32; 64];
+        let fx_l = [0.75_f32; 64];
+        let fx_r = [-0.75_f32; 64];
+        tap.push([[&stream_l, &stream_r], [&mon_l, &mon_r], [&fx_l, &fx_r]]);
+        assert!(tap.active.load(Ordering::Acquire));
+
+        let mut out: [Vec<[f32; 2]>; Bus::ALL.len()] =
+            std::array::from_fn(|_| vec![[0.0; 2]; TAP_FRAMES]);
+        let count = tap.drain(&mut out);
+        assert_eq!(count, 64);
+        assert!(out[Bus::Stream as usize][..count].iter().all(|s| *s == [0.25, -0.25]));
+        assert!(out[Bus::Monitor as usize][..count].iter().all(|s| *s == [0.5, -0.5]));
+        assert!(out[Bus::MicrophoneFx as usize][..count].iter().all(|s| *s == [0.75, -0.75]));
+        assert_eq!(tap.drain(&mut out), 0);
+
+        // Overflow past TAP_FRAMES skips ahead cleanly without panicking.
+        let chunk = [0.1_f32; 512];
+        for _ in 0..12 {
+            tap.push([[&chunk, &chunk], [&chunk, &chunk], [&chunk, &chunk]]);
+        }
+        let recovered = tap.drain(&mut out);
+        assert_eq!(recovered, TAP_FRAMES / 2);
+        assert!(out[Bus::MicrophoneFx as usize][..recovered].iter().all(|s| *s == [0.1, 0.1]));
+
+        tap.clear_active();
+        assert!(!tap.active.load(Ordering::Acquire));
     }
 }

@@ -1367,6 +1367,7 @@ fn wire_mixer_callbacks(
             }
             3 => {
                 m.config.sfx_send.muted = !m.config.sfx_send.muted;
+                let _ = m.controls.send(audio::Control::SfxSend(m.config.sfx_send));
                 if let Some(ch) = driver_mix::channel("SFX") {
                     let _ = m.hardware.send(wave3::Control::MixLevel(
                         Bus::MicrophoneFx,

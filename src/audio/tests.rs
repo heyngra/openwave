@@ -280,7 +280,7 @@ fn live_universal_mode_mixes_mutes_and_processes_extra_microphones() {
                     tone.write_mix(frames, 1.0).unwrap();
                 }
             }
-            let measured = heard.read(None, None, None, None, None).unwrap();
+            let measured = heard.read(None, None, None, None, None, false).unwrap();
             let settled = started.elapsed() > Duration::from_millis(700);
             if settled {
                 peak = peak.max(measured[0]);
@@ -1176,6 +1176,36 @@ fn virtual_tap_starts_early_and_covers_capture_jitter() {
 }
 
 #[test]
+fn channel_virtual_tap_keeps_buses_separate_and_resets_on_asio_switch() {
+    let rate = 48_000;
+    let ms = rate / 1000;
+    let mut tap = ChannelVirtualTap::new(rate);
+    let stream = vec![[0.2, -0.2]; 4 * ms];
+    let monitor = vec![[0.4, -0.4]; 4 * ms];
+    let mic_fx = vec![[0.8, -0.8]; 4 * ms];
+
+    for _ in 0..12 {
+        tap.queue_buses([&stream, &monitor, &mic_fx]);
+        tap.read(4 * ms);
+    }
+    assert!(tap.samples(Bus::Stream, 4 * ms).iter().all(|s| *s == [0.2, -0.2]));
+    assert!(tap.samples(Bus::Monitor, 4 * ms).iter().all(|s| *s == [0.4, -0.4]));
+    assert!(tap.samples(Bus::MicrophoneFx, 4 * ms).iter().all(|s| *s == [0.8, -0.8]));
+
+    // Switching to ASIO clears buffered WASAPI audio so stale frames are not mixed in.
+    tap.set_from_asio(true);
+    tap.read(4 * ms);
+    assert!(tap.samples(Bus::MicrophoneFx, 4 * ms).iter().all(|s| *s == [0.0, 0.0]));
+
+    let asio_fx = vec![[0.6, -0.6]; 4 * ms];
+    for _ in 0..12 {
+        tap.queue_buses([&stream, &monitor, &asio_fx]);
+        tap.read(4 * ms);
+    }
+    assert!(tap.samples(Bus::MicrophoneFx, 4 * ms).iter().all(|s| *s == [0.6, -0.6]));
+}
+
+#[test]
 fn virtual_input_preserves_fade_and_reserve_under_transfer_jitter() {
     for rate in [48_000, 96_000] {
         let ms = rate / 1000;
@@ -1536,7 +1566,7 @@ fn wasapi_round_trips_a_tone_at_both_wave3_rates() -> Result<(), Box<dyn std::er
                 if frames != 0 {
                     render.write_mix(frames, 1.0)?;
                 }
-                capture.read(Some(render.target_frames), None, None, None, None)?;
+                capture.read(Some(render.target_frames), None, None, None, None, false)?;
                 let count = capture.pending.len();
                 received.extend(capture.pending.drain(count).map(|[left, _]| left));
                 thread::sleep(Duration::from_millis(4));

@@ -259,7 +259,7 @@ impl AudioEndpoint {
 }
 
 impl Reading {
-    fn new(name: &str, title: &str, error: Option<String>) -> Self {
+    pub(crate) fn new(name: &str, title: &str, error: Option<String>) -> Self {
         let channel = driver_mix::channel(name);
         Self {
             name: match channel {
@@ -351,6 +351,7 @@ pub enum Control {
     MonitorMaster(Level),
     StreamLevel(Cow<'static, str>, Level),
     StreamMaster(Level),
+    SfxSend(Level),
     Output(String),
     FallbackOutput(bool),
     ExclusiveMonitor(bool),
@@ -537,10 +538,16 @@ fn run_audio_session(
             BuiltinEffectChain::new(buffers.sample_rate as f64, BuiltinEffectConfig::default())
         });
     let mut masters = [Level::new(1.0); 2];
+    let mut sfx_send = Level { gain: 1.0, muted: true };
+    let mut asio_tap_scratch: [Vec<[f32; 2]>; Bus::ALL.len()] =
+        std::array::from_fn(|_| vec![[0.0; 2]; crate::asio::TAP_FRAMES]);
     let names: Vec<_> = sources.iter().map(|(reading, _)| reading.name.to_string()).collect();
     let mut virtual_mix = None;
     if let Some(graph) = virtual_graph.as_ref() {
         configure_virtual_mix(&mut virtual_mix, graph, None, &names, sources, buffers.sample_rate);
+        if let Some(mixer) = &mut virtual_mix {
+            mixer.set_sfx_send(sfx_send);
+        }
     }
     let mut audition = Bus::Monitor;
     let mut driver_mixes = [false; 2];
@@ -583,6 +590,9 @@ fn run_audio_session(
                         sources,
                         buffers.sample_rate,
                     );
+                    if let Some(mixer) = &mut virtual_mix {
+                        mixer.set_sfx_send(sfx_send);
+                    }
                     *virtual_graph = Some(graph);
                 }
                 Control::VirtualMaster(id, level) => {
@@ -627,6 +637,12 @@ fn run_audio_session(
                 }
                 Control::MonitorMaster(level) => masters[Bus::Monitor as usize] = level.sanitize(),
                 Control::StreamMaster(level) => masters[Bus::Stream as usize] = level.sanitize(),
+                Control::SfxSend(level) => {
+                    sfx_send = level.sanitize();
+                    if let Some(mixer) = &mut virtual_mix {
+                        mixer.set_sfx_send(sfx_send);
+                    }
+                }
                 Control::Audition(bus) if bus != Bus::MicrophoneFx => audition = bus,
                 Control::Audition(_) => {}
                 Control::DriverMixActive(bus, enabled) => {
@@ -843,6 +859,9 @@ fn run_audio_session(
                     sources,
                     buffers.sample_rate,
                 );
+                if let Some(mixer) = &mut virtual_mix {
+                    mixer.set_sfx_send(sfx_send);
+                }
                 graph_changed = true;
             }
         }
@@ -1040,6 +1059,28 @@ fn run_audio_session(
                 && reading.monitor.muted
                 && reading.stream.muted;
             if let Some(stream) = capture {
+                let tap_from_asio = if let Some(tap) = stream.virtual_tap.as_mut()
+                    && let Some(channel) = reading.channel
+                    && let Some(count) = crate::asio::read_channel_tap(
+                        channel,
+                        buffers.sample_rate,
+                        &mut asio_tap_scratch,
+                    ) {
+                    tap.set_from_asio(true);
+                    if count > 0 {
+                        tap.queue_buses([
+                            &asio_tap_scratch[Bus::Stream as usize][..count],
+                            &asio_tap_scratch[Bus::Monitor as usize][..count],
+                            &asio_tap_scratch[Bus::MicrophoneFx as usize][..count],
+                        ]);
+                    }
+                    true
+                } else {
+                    if let Some(tap) = stream.virtual_tap.as_mut() {
+                        tap.set_from_asio(false);
+                    }
+                    false
+                };
                 let effects = reading
                     .channel
                     .and_then(|channel| strip_effects.get_mut(channel))
@@ -1053,7 +1094,7 @@ fn run_audio_session(
                 let check = (reading.name == "Mic In"
                     && sound_check.state == sound_check::State::Recording)
                     .then_some(&mut *sound_check);
-                match stream.read(source_render, filter, dsp, effects, check) {
+                match stream.read(source_render, filter, dsp, effects, check, tap_from_asio) {
                     Ok(peak) => {
                         hold_peak(&mut held_source_peaks[index], peak);
                     }
@@ -1176,7 +1217,7 @@ fn run_audio_session(
                 continue;
             }
             if let Some(source) = capture {
-                match source.read(None, None, None, None, None) {
+                match source.read(None, None, None, None, None, false) {
                     Ok(peak) => {
                         hold_peak(&mut held_mix_peak[index], peak);
                     }
@@ -1964,14 +2005,82 @@ fn configure_virtual_mix(
     } else {
         mixer.configure(graph, names);
     }
+    crate::asio::set_tap_wanted(mixer.has_outputs());
     for (_, capture) in sources.iter_mut() {
         if let Some(capture) = capture {
             if mixer.has_outputs() {
-                capture.virtual_tap.get_or_insert_with(|| VirtualTap::new(rate));
+                capture.virtual_tap.get_or_insert_with(|| ChannelVirtualTap::new(rate));
             } else {
                 capture.virtual_tap = None;
             }
         }
+    }
+}
+
+struct ChannelVirtualTap {
+    buses: [VirtualTap; Bus::ALL.len()],
+    shared: bool,
+    from_asio: bool,
+}
+
+impl ChannelVirtualTap {
+    fn new(rate: usize) -> Self {
+        Self {
+            buses: std::array::from_fn(|_| VirtualTap::new(rate)),
+            shared: true,
+            from_asio: false,
+        }
+    }
+
+    fn clear(&mut self) {
+        for bus in &mut self.buses {
+            bus.clear();
+        }
+    }
+
+    fn set_from_asio(&mut self, from_asio: bool) {
+        if self.from_asio != from_asio {
+            self.from_asio = from_asio;
+            self.clear();
+        }
+    }
+
+    fn set_latency(&mut self, rate: usize, enabled: bool) {
+        for bus in &mut self.buses {
+            bus.set_latency(rate, enabled);
+        }
+    }
+
+    fn queue_shared(&mut self, packet: &[[f32; 2]]) {
+        self.shared = true;
+        self.buses[0].queue(packet);
+    }
+
+    fn queue_buses(&mut self, packets: [&[[f32; 2]]; Bus::ALL.len()]) {
+        if self.shared {
+            self.shared = false;
+            for bus in &mut self.buses[1..] {
+                bus.clear();
+            }
+        }
+        for (bus, packet) in self.buses.iter_mut().zip(packets) {
+            bus.queue(packet);
+        }
+    }
+
+    fn read(&mut self, frames: usize) {
+        if self.shared {
+            self.buses[0].read(frames);
+        } else {
+            for bus in &mut self.buses {
+                bus.read(frames);
+            }
+        }
+    }
+
+    fn samples(&self, bus: Bus, frames: usize) -> &[[f32; 2]] {
+        let index = if self.shared { 0 } else { bus as usize };
+        &self.buses[index].samples[..frames]
     }
 }
 
@@ -1994,6 +2103,13 @@ impl VirtualTap {
             packet: 0,
             retune: false,
         }
+    }
+
+    fn clear(&mut self) {
+        self.pending.clear();
+        self.delay = 0;
+        self.packet = 0;
+        self.retune = false;
     }
 
     fn set_latency(&mut self, rate: usize, enabled: bool) {
@@ -2035,7 +2151,7 @@ impl VirtualTap {
 }
 
 pub(crate) struct Capture {
-    virtual_tap: Option<VirtualTap>,
+    virtual_tap: Option<ChannelVirtualTap>,
     capture: AudioCaptureClient,
     client: AudioClient,
     buffer: Vec<[f32; 2]>,
@@ -2088,8 +2204,8 @@ impl Capture {
         }
     }
 
-    pub(crate) fn virtual_frames(&self, frames: usize) -> &[[f32; 2]] {
-        self.virtual_tap.as_ref().map_or(&[], |tap| &tap.samples[..frames])
+    pub(crate) fn virtual_frames(&self, bus: Bus, frames: usize) -> &[[f32; 2]] {
+        self.virtual_tap.as_ref().map_or(&[], |tap| tap.samples(bus, frames))
     }
 
     fn read(
@@ -2099,13 +2215,15 @@ impl Capture {
         mut dsp: Option<&mut BuiltinEffectChain>,
         mut effects: Option<(&mut StripEffects, Bus)>,
         mut sound_check: Option<&mut SoundCheck>,
+        tap_from_asio: bool,
     ) -> Result<[f32; 2], WasapiError> {
         let mut peak = [0.0_f32; 2];
         let mut largest = 0;
         if render.is_none() {
             self.pending.clear();
         }
-        let routed = render.is_some() || self.virtual_tap.is_some();
+        let tap_wasapi = !tap_from_asio && self.virtual_tap.is_some();
+        let routed = render.is_some() || tap_wasapi;
         loop {
             let (packet, _) = read_packet(&self.capture, &mut self.buffer)?;
             if packet.is_empty() {
@@ -2153,8 +2271,16 @@ impl Capture {
                     if let Some(target) = render {
                         self.pending.queue_forward(output(*audition), target);
                     }
-                    if let Some(tap) = &mut self.virtual_tap {
-                        tap.queue(output(Bus::Stream));
+                    if tap_wasapi && let Some(tap) = &mut self.virtual_tap {
+                        if processed {
+                            tap.queue_buses([
+                                output(Bus::Stream),
+                                output(Bus::Monitor),
+                                output(Bus::MicrophoneFx),
+                            ]);
+                        } else {
+                            tap.queue_shared(part);
+                        }
                     }
                 }
                 continue;
@@ -2163,8 +2289,8 @@ impl Capture {
                 largest = largest.max(packet.len());
                 self.pending.queue_forward(packet, target);
             }
-            if let Some(tap) = &mut self.virtual_tap {
-                tap.queue(packet);
+            if tap_wasapi && let Some(tap) = &mut self.virtual_tap {
+                tap.queue_shared(packet);
             }
         }
     }
@@ -2550,7 +2676,7 @@ impl Render {
         master: f32,
         stream_playback: bool,
     ) -> Result<[f32; 2], WasapiError> {
-        let peak = source.read(Some(self.target_frames), None, None, None, None)?;
+        let peak = source.read(Some(self.target_frames), None, None, None, None, false)?;
         let frames = self.available()?;
         if frames == 0 {
             return Ok(peak);

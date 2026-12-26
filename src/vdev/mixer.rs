@@ -308,6 +308,7 @@ pub(crate) struct Mixer {
     pub inputs: Vec<Input>,
     pub outputs: Vec<Output>,
     scratch: Vec<[f32; 2]>,
+    sfx_send: Level,
     last: Instant,
     rate: usize,
     remainder: u128,
@@ -319,10 +320,15 @@ impl Mixer {
             inputs: Vec::new(),
             outputs: Vec::new(),
             scratch: vec![[0.0; 2]; rate / 100],
+            sfx_send: Level { gain: 1.0, muted: true },
             last: Instant::now(),
             rate,
             remainder: 0,
         }
+    }
+
+    pub fn set_sfx_send(&mut self, level: Level) {
+        self.sfx_send = level.sanitize();
     }
 
     pub fn configure(&mut self, graph: &Graph, names: &[String]) {
@@ -536,15 +542,15 @@ impl Mixer {
             }
         }
         for output in &mut self.outputs {
+            let bus = output.bus.unwrap_or(Bus::Stream);
             let master = match output.bus {
                 Some(bus @ (Bus::Stream | Bus::Monitor)) => masters[bus as usize].effective(),
                 _ => output.master.map_or(1.0, |level| level.sanitize().effective()),
             };
             let inputs = self.inputs.iter().zip(&output.gains).map(|(input, gain)| {
-                let gain =
-                    gain.unwrap_or_else(|| input.mix.gain(output.bus.unwrap_or(Bus::Stream)));
+                let gain = gain.unwrap_or_else(|| input.mix.gain(bus));
                 let source = if input.processed {
-                    &input.buffer.samples[output.bus.unwrap_or(Bus::Stream) as usize]
+                    &input.buffer.samples[bus as usize]
                 } else {
                     &input.samples
                 };
@@ -555,10 +561,14 @@ impl Mixer {
                     let capture = capture.as_ref().filter(|_| !reading.cut)?;
                     let gain = gain.unwrap_or_else(|| match output.bus {
                         Some(Bus::Monitor) => reading.monitor.effective(),
-                        Some(Bus::MicrophoneFx) if reading.name != "Mic In" => 0.0,
+                        Some(Bus::MicrophoneFx) if reading.name == "Mic In" => 1.0,
+                        Some(Bus::MicrophoneFx) if reading.name == "SFX" => {
+                            self.sfx_send.effective()
+                        }
+                        Some(Bus::MicrophoneFx) => 0.0,
                         _ => reading.stream_level().effective(),
                     });
-                    Some((capture.virtual_frames(frames), gain))
+                    Some((capture.virtual_frames(bus, frames), gain))
                 });
             let mix = if master == 0.0 {
                 None
