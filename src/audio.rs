@@ -545,6 +545,9 @@ fn run_audio_session(
     let mut virtual_mix = None;
     if let Some(graph) = virtual_graph.as_ref() {
         configure_virtual_mix(&mut virtual_mix, graph, None, &names, sources, buffers.sample_rate);
+        if let Some(mixer) = &mut virtual_mix {
+            mixer.set_sfx_send(sfx_send);
+        }
     }
     let mut audition = Bus::Monitor;
     let mut driver_mixes = [false; 2];
@@ -587,6 +590,9 @@ fn run_audio_session(
                         sources,
                         buffers.sample_rate,
                     );
+                    if let Some(mixer) = &mut virtual_mix {
+                        mixer.set_sfx_send(sfx_send);
+                    }
                     *virtual_graph = Some(graph);
                 }
                 Control::VirtualMaster(id, level) => {
@@ -631,7 +637,12 @@ fn run_audio_session(
                 }
                 Control::MonitorMaster(level) => masters[Bus::Monitor as usize] = level.sanitize(),
                 Control::StreamMaster(level) => masters[Bus::Stream as usize] = level.sanitize(),
-                Control::SfxSend(level) => sfx_send = level.sanitize(),
+                Control::SfxSend(level) => {
+                    sfx_send = level.sanitize();
+                    if let Some(mixer) = &mut virtual_mix {
+                        mixer.set_sfx_send(sfx_send);
+                    }
+                }
                 Control::Audition(bus) if bus != Bus::MicrophoneFx => audition = bus,
                 Control::Audition(_) => {}
                 Control::DriverMixActive(bus, enabled) => {
@@ -848,6 +859,9 @@ fn run_audio_session(
                     sources,
                     buffers.sample_rate,
                 );
+                if let Some(mixer) = &mut virtual_mix {
+                    mixer.set_sfx_send(sfx_send);
+                }
                 graph_changed = true;
             }
         }
@@ -1110,7 +1124,6 @@ fn run_audio_session(
             mixer.process(
                 sources,
                 masters,
-                sfx_send,
                 &mut held_mix_peak,
                 monitoring,
                 stream_playback.is_some(),

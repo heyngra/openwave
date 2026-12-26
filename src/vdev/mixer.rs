@@ -308,6 +308,7 @@ pub(crate) struct Mixer {
     pub inputs: Vec<Input>,
     pub outputs: Vec<Output>,
     scratch: Vec<[f32; 2]>,
+    sfx_send: Level,
     last: Instant,
     rate: usize,
     remainder: u128,
@@ -319,10 +320,15 @@ impl Mixer {
             inputs: Vec::new(),
             outputs: Vec::new(),
             scratch: vec![[0.0; 2]; rate / 100],
+            sfx_send: Level { gain: 1.0, muted: true },
             last: Instant::now(),
             rate,
             remainder: 0,
         }
+    }
+
+    pub fn set_sfx_send(&mut self, level: Level) {
+        self.sfx_send = level.sanitize();
     }
 
     pub fn configure(&mut self, graph: &Graph, names: &[String]) {
@@ -480,7 +486,6 @@ impl Mixer {
         &mut self,
         sources: &mut [(crate::audio::Reading, Option<crate::audio::Capture>)],
         masters: [Level; 2],
-        sfx_send: Level,
         mix_peak: &mut [[f32; 2]; 2],
         monitoring: bool,
         stream_playback: bool,
@@ -557,7 +562,9 @@ impl Mixer {
                     let gain = gain.unwrap_or_else(|| match output.bus {
                         Some(Bus::Monitor) => reading.monitor.effective(),
                         Some(Bus::MicrophoneFx) if reading.name == "Mic In" => 1.0,
-                        Some(Bus::MicrophoneFx) if reading.name == "SFX" => sfx_send.effective(),
+                        Some(Bus::MicrophoneFx) if reading.name == "SFX" => {
+                            self.sfx_send.effective()
+                        }
                         Some(Bus::MicrophoneFx) => 0.0,
                         _ => reading.stream_level().effective(),
                     });
@@ -738,7 +745,6 @@ mod tests {
                 mixer.process(
                     &mut [],
                     [Level::new(1.0); 2],
-                    Level::new(0.0),
                     &mut [[0.0; 2]; 2],
                     true,
                     false,
@@ -814,15 +820,7 @@ mod tests {
             for gain in [0.0, 0.5] {
                 let mut peaks = [[0.0; 2]; 2];
                 mixer.last -= std::time::Duration::from_millis(10);
-                mixer.process(
-                    &mut [],
-                    [Level::new(gain); 2],
-                    Level::new(0.0),
-                    &mut peaks,
-                    false,
-                    false,
-                    false,
-                );
+                mixer.process(&mut [], [Level::new(gain); 2], &mut peaks, false, false, false);
                 assert_eq!(output.cursor() - cursor, 480);
                 let expected = if gain == 0.0 { [0, 0] } else { [600, -300] };
                 assert!(std::iter::from_fn(|| output.pop(&mut cursor)).all(|s| s == expected));
@@ -867,15 +865,7 @@ mod tests {
                 mixer.update_master(&graph, "VOD", Level::new(0.0));
             }
             mixer.last -= std::time::Duration::from_millis(10);
-            mixer.process(
-                &mut [],
-                [Level::new(0.0); 2],
-                Level::new(0.0),
-                &mut [[0.0; 2]; 2],
-                false,
-                false,
-                false,
-            );
+            mixer.process(&mut [], [Level::new(0.0); 2], &mut [[0.0; 2]; 2], false, false, false);
             assert_eq!(output.cursor() - cursor, 480);
             assert!(std::iter::from_fn(|| output.pop(&mut cursor)).all(|s| s == expected));
         }
@@ -927,29 +917,13 @@ mod tests {
         assert!(graph.config.same_devices(&restored.virtual_mixer));
         graph.pcm[0].1.push_frames([[1600, -1600]; 2400]);
         mixer.last -= std::time::Duration::from_millis(10);
-        mixer.process(
-            &mut [],
-            restored.masters,
-            Level::new(0.0),
-            &mut [[0.0; 2]; 2],
-            false,
-            false,
-            false,
-        );
+        mixer.process(&mut [], restored.masters, &mut [[0.0; 2]; 2], false, false, false);
         assert_eq!(graph.pcm[1].1.pop(&mut 479), Some([1600, -1600]));
         graph.restore(&restored.settings);
         mixer.configure(&graph, &[]);
         assert_eq!(graph.config, profile.virtual_mixer);
         mixer.last -= std::time::Duration::from_millis(10);
-        mixer.process(
-            &mut [],
-            restored.masters,
-            Level::new(0.0),
-            &mut [[0.0; 2]; 2],
-            false,
-            false,
-            false,
-        );
+        mixer.process(&mut [], restored.masters, &mut [[0.0; 2]; 2], false, false, false);
         for ((_, output), expected) in graph.pcm.iter().skip(1).zip([400, 1200, 400, 0, 0]) {
             assert_eq!(output.cursor(), 960);
             let mut cursor = 480;
@@ -1055,15 +1029,7 @@ mod tests {
         }
         mixer.last -= std::time::Duration::from_millis(10);
         let mut peaks = [[0.0; 2]; 2];
-        mixer.process(
-            &mut [],
-            [Level::new(0.5), Level::new(1.0)],
-            Level::new(0.0),
-            &mut peaks,
-            false,
-            false,
-            false,
-        );
+        mixer.process(&mut [], [Level::new(0.5), Level::new(1.0)], &mut peaks, false, false, false);
         let mut monitor_cursor = 0;
         let mut fx_cursor = 0;
         let mut stream_cursor = 0;
