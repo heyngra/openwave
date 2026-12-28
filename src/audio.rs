@@ -2312,25 +2312,37 @@ fn audio_client(
     sample_rate: usize,
     buffer_ms: u32,
 ) -> Result<(AudioClient, i64), WasapiError> {
-    let mut client = device.get_iaudioclient()?;
-    let mut buffer_duration_hns = i64::from(buffer_ms) * HNS_PER_MS;
-    if direction == Direction::Render {
-        let period = client
-            .get_device_period()
-            .map_or(DEFAULT_PERIOD_MS as i64 * HNS_PER_MS, |(period, _)| period);
-        buffer_duration_hns = shared_render_buffer_hns(buffer_duration_hns, period);
-        let props =
-            AudioClientProperties::new().set_offload(false).set_category(StreamCategory::Media);
-        let _ = client.set_properties(props);
-    }
     let format = WaveFormat::new(32, 32, SampleType::Float, sample_rate, 2, None);
-    client.initialize_client(
-        &format,
-        direction,
-        StreamMode::PollingShared { autoconvert: true, buffer_duration_hns },
-        None,
-    )?;
-    Ok((client, buffer_duration_hns))
+    let try_init = |raw: bool| -> Result<(AudioClient, i64), WasapiError> {
+        let mut client = device.get_iaudioclient()?;
+        let mut buffer_duration_hns = i64::from(buffer_ms) * HNS_PER_MS;
+        if direction == Direction::Render {
+            let period = client
+                .get_device_period()
+                .map_or(DEFAULT_PERIOD_MS as i64 * HNS_PER_MS, |(period, _)| period);
+            buffer_duration_hns = shared_render_buffer_hns(buffer_duration_hns, period);
+            let props =
+                AudioClientProperties::new().set_offload(false).set_category(StreamCategory::Media);
+            let _ = client.set_properties(props);
+        } else if raw {
+            // Bypass Windows/OEM capture APOs (noise suppression, AGC, AEC) when the driver supports raw mode.
+            let props =
+                AudioClientProperties::new().set_offload(false).set_option(StreamOption::Raw);
+            client.set_properties(props)?;
+        }
+        client.initialize_client(
+            &format,
+            direction,
+            StreamMode::PollingShared { autoconvert: true, buffer_duration_hns },
+            None,
+        )?;
+        Ok((client, buffer_duration_hns))
+    };
+    if direction == Direction::Capture {
+        try_init(true).or_else(|_| try_init(false))
+    } else {
+        try_init(false)
+    }
 }
 
 #[inline(always)]
@@ -3058,14 +3070,23 @@ fn open_ull_capture(
         }
     }
 
-    let mut client = device.get_iaudioclient()?;
     let format = WaveFormat::new(32, 32, SampleType::Float, sample_rate, 2, None);
-    client.initialize_client(
-        &format,
-        Direction::Capture,
-        StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 0 },
-        None,
-    )?;
+    let init_event_shared = |raw: bool| -> Result<AudioClient, WasapiError> {
+        let mut client = device.get_iaudioclient()?;
+        if raw {
+            let props =
+                AudioClientProperties::new().set_offload(false).set_option(StreamOption::Raw);
+            client.set_properties(props)?;
+        }
+        client.initialize_client(
+            &format,
+            Direction::Capture,
+            StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 0 },
+            None,
+        )?;
+        Ok(client)
+    };
+    let client = init_event_shared(true).or_else(|_| init_event_shared(false))?;
     let event = client.set_get_eventhandle()?;
     let capture = client.get_audiocaptureclient()?;
     const MIN_CAPTURE_PERIOD_FRAMES: usize = 128;
